@@ -38,18 +38,17 @@ uses
 	System.SysUtils,
 	System.IOUtils,
 	sldn.console,
+	sldn.log,
 	z.u.exec,
-	z.u.log.richedit,
-	z.u.log.disk,
 	z.u.winsvc;
 //----------------------------------------------------------------------------------------------------------------------
 const
 	USUAL_NAME = 'sldn';
 	ACCOUNTS = 'NT SERVICE\';
-	LOG_MASK = 'log\%Y-%m-%d.txt';
 	START_MS = 10*60*1000;                 // базу прежнего вида один раз пересчитывают, а это минуты
 	STOP_MS = 2*60*1000;
 	WAIT_MS = 30000;
+	LOG_DAYS = 30;                         // сколько дней хранить журнал, если в настройках не сказано
 	ERROR_NOT_BY_WINDOWS = 1063;           // ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, в Delphi её нет
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
@@ -66,6 +65,8 @@ resourcestring
 	S_STATE = 'Service %s: %s';
 	S_ERROR = '%s: %s';
 	S_LOG = 'Its log is in %s';
+	S_WORKS_ALREADY = 'The service %s works already';
+	S_FOREIGN = 'The service %s belongs to another program or to other settings: %s. Give this node a name of its own in its settings: [service] name=';
 //----------------------------------------------------------------------------------------------------------------------
 var
 	Stop: THandle;                         // пора заканчивать
@@ -77,16 +78,14 @@ var
 procedure Work(_IsEcho: Boolean; const _Ready: TProc);
 var
 	console: TzNodeConsole;
-	log: TzFileLog;
+	log: TzNodeLog;
 begin
 	log:=nil;
 	console:=TzNodeConsole.Create(Settings);
 	try
 		if console.NodeFolder='' then raise Exception.Create(S_NO_NODE);
-		TDirectory.CreateDirectory(TPath.Combine(console.NodeFolder, 'log'));
-		log:=TzFileLog.Create(TPath.Combine(console.NodeFolder, LOG_MASK));
 		// у службы окна нет, и писать в него — ошибка
-		if not _IsEcho then log.LevelEcho:=oLNone;
+		log:=TzNodeLog.Create(TPath.Combine(console.NodeFolder, 'log'), _IsEcho, StrToIntDef(Settings.Text(Settings.LOG, 'days'), LOG_DAYS));
 		log.Write(S_STARTED);
 		try
 			console.OnLine:=
@@ -102,10 +101,11 @@ begin
 			console.OpenNet;
 			if Assigned(_Ready) then _Ready();
 			WaitForSingleObject(Stop, INFINITE);
+			if console.Trouble<>'' then raise Exception.Create(console.Trouble);
 		except
 			on e: Exception do
 				begin
-					log.Write(Format(S_FAILED, [e.ClassName, e.Message]), olErr);
+					log.Write(Format(S_FAILED, [e.ClassName, e.Message]));
 					raise;
 				end;
 		end;
@@ -234,31 +234,77 @@ begin
 		raise Exception.CreateFmt(S_NO_RIGHTS, [_Path, text.Trim]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure Install;
+procedure Forbid(const _Path: string);
+var
+	text: string;
+	code: Cardinal;
+begin
+	if _Path<>'' then zExec(TPath.Combine(TPath.Combine(GetEnvironmentVariable('SystemRoot'), 'System32'), 'icacls.exe'),
+		Format('"%s" /remove:g "%s" /Q', [ExcludeTrailingPathDelimiter(_Path), ACCOUNTS+ServiceName]), '', 600000, text, code);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function CommandLine: string;
+begin
+	Result:=Format('"%s" %s "%s" service run', [ParamStr(0), Settings.OPTION, Settings.FileName]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Службу с этим именем могли поставить для другого узла или для совсем другой программы. Трогать её нельзя: скажи человеку, чья она
+procedure CheckOurs;
+var
+	state: TzSvcState;
+	path: string;
+begin
+	CheckCode(ServiceName, SvcQuery(ServiceName, state, path));
+	if (state<>svcNotInstalled) and not SameText(path, CommandLine) then raise Exception.CreateFmt(S_FOREIGN, [ServiceName, path]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Папки узла — из настроек
+procedure Folders(out _Node, _Old: string);
 var
 	console: TzNodeConsole;
-	folder, old, title: string;
 begin
 	console:=TzNodeConsole.Create(Settings);
 	try
-		folder:=console.NodeFolder;
-		old:=console.OldFolder;
+		_Node:=console.NodeFolder;
+		_Old:=console.OldFolder;
 	finally
 		console.Free;
 	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure Install;
+var
+	folder, old, title: string;
+begin
+	Folders(folder, old);
 	if folder='' then raise Exception.Create(S_NO_NODE);
 	TDirectory.CreateDirectory(folder);
 	title:='';
 	if ServiceName<>USUAL_NAME then title:=', '+ServiceName;
-	CheckCode(ServiceName, SvcInstall(ServiceName, S_TITLE+title, S_TEXT, Format('"%s" %s "%s" service run', [ParamStr(0), Settings.OPTION, Settings.FileName])));
+	CheckCode(ServiceName, SvcInstall(ServiceName, S_TITLE+title, S_TEXT, CommandLine));
 	UseOwnAccount;
 	SvcSetFailureOnError(ServiceName, True);
 	// запись появилась вместе со службой, и права ей даём только теперь
 	Allow(folder, 'M');
 	Allow(old, 'RX');
 	Allow(Settings.FileName, 'R');
+	Allow(ParamStr(0), 'RX');
 	CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS));
 	Writeln(Format(S_LOG, [TPath.Combine(folder, 'log')]));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Права отбираем раньше, чем службу: вместе с ней исчезает и её запись, и безымянные права остались бы навсегда
+procedure Remove;
+var
+	folder, old: string;
+begin
+	CheckCode(ServiceName, SvcStop(ServiceName, STOP_MS));
+	Folders(folder, old);
+	Forbid(folder);
+	Forbid(old);
+	Forbid(Settings.FileName);
+	Forbid(ParamStr(0));
+	CheckCode(ServiceName, SvcUninstall(ServiceName, STOP_MS));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function ShowState: Integer;
@@ -269,6 +315,16 @@ begin
 	CheckCode(ServiceName, SvcQuery(ServiceName, state, path));
 	Writeln(Format(S_STATE, [ServiceName, SvcStateText(state)]));
 	Result:=Ord(state<>svcRunning);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure Start;
+var
+	state: TzSvcState;
+	path: string;
+begin
+	CheckCode(ServiceName, SvcQuery(ServiceName, state, path));
+	if state=svcRunning then Writeln(Format(S_WORKS_ALREADY, [ServiceName]))
+	else CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function RunWithoutPrompt(_Settings: TzSettings; const _Words: TArray<string>; out _Code: Integer): Boolean;
@@ -290,6 +346,7 @@ begin
 	what:='';
 	if Length(_Words)=2 then what:=LowerCase(_Words[1]);
 	try
+		if (what<>'run') and (what<>'') then CheckOurs;
 		if what='run' then _Code:=RunByWindows
 		else if what='install'
 		then
@@ -297,8 +354,8 @@ begin
 				Install;
 				_Code:=ShowState;
 			end
-		else if what='remove' then CheckCode(ServiceName, SvcUninstall(ServiceName, STOP_MS))
-		else if what='start' then CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS))
+		else if what='remove' then Remove
+		else if what='start' then Start
 		else if what='stop' then CheckCode(ServiceName, SvcStop(ServiceName, STOP_MS))
 		else if what='status' then _Code:=ShowState
 		else

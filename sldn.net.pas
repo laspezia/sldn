@@ -14,8 +14,8 @@
 // НАПОР. Сосед шлёт быстрее, чем мы судим: читающий поток останавливается, пока узел не разберёт прочитанное, и дальше соседа придержит сам TCP. Сосед не
 // читает, что мы ему шлём: очередь растёт до 128 МБ, и провод рвётся.
 //
-// ТОЛЬКО ЭТА МАШИНА. Пока узел учится говорить, он соединяется лишь с 127.0.0.1 и ::1, и слушает только там же. Это не настройка, а число в программе
-// (IS_WORLD_OPEN): в живую сеть нельзя выйти опечаткой в ini.
+// ТОЛЬКО ЭТА МАШИНА. Пока узел учится говорить, в настоящей сети он соединяется лишь с 127.0.0.1 и ::1, и слушает только там же. Это не настройка, а число в программе
+// (IS_WORLD_OPEN): в живую сеть нельзя выйти опечаткой в ini. Пробной сети это не касается: у неё другое имя, и с настоящей она не заговорит.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.net;
 //----------------------------------------------------------------------------------------------------------------------
@@ -35,6 +35,7 @@ uses
 	soldo.block,
 	soldo.node,
 	sldn.miner,
+	sldn.names,
 	z.net.tcp;
 //----------------------------------------------------------------------------------------------------------------------
 type
@@ -91,6 +92,14 @@ type
 		FMinedOn: TzHash;                  // за каким блоком идёт заготовка
 		FMinedAt: UInt64;                  // и когда её дали
 		FOnLog: TProc<string>;
+		FOnTrouble: TProc;
+		FNames: IzNames;
+		FIsWarned: Boolean;
+		FGiven: TzNodeSetup;               // адреса, названные в настройках прямо
+		FFound: array[0..2] of TArray<TzPeerAddress>;        // и найденные за именами
+		procedure TakeNames(_Group: Integer; const _Addresses: TArray<TzPeerAddress>);
+	private
+		FIsTold: Boolean;                  // о беде с диском уже сказано
 		procedure Post(const _What: TProc);
 		function NextEvent(out _What: TProc): Boolean;
 		procedure NodeLoop;
@@ -100,19 +109,24 @@ type
 		procedure FeedMiner;
 		procedure TakeFound(_Block: TzBlock);
 	public
-		// _Listen — где принимать гостей; пусто — нигде. _Folder — где лежат записная книжка и очередь платежей
-		constructor Create(_Chain: TzChain; const _Setup: TzNodeSetup; const _Listen: TArray<TzPeerAddress>; const _Folder: string; const _OnLog: TProc<string>);
+		// _Listen — где принимать гостей; пусто — нигде. _Folder — где лежат записная книжка и очередь платежей. _Names — узлы, названные именами, три списка: друзья, «только эти», посевные
+		constructor Create(_Chain: TzChain; const _Setup: TzNodeSetup; const _Listen: TArray<TzPeerAddress>; const _Folder: string; const _OnLog: TProc<string>;
+			const _Names: TArray<TArray<string>> = nil);
 		// Прощается со всеми и ждёт свои потоки
 		destructor Destroy; override;
 		procedure Call(const _Address: TzPeerAddress; _Aim: TzAim); override;
 		// Можно ли с этим адресом иметь дело: и звонить туда, и принимать там гостей или кошельки. Нельзя — исключение
 		class procedure CheckAllowed(const _Address: TzPeerAddress); static;
 		class function IsAllowed(const _Address: TzPeerAddress): Boolean; static;
+		// Можно ли говорить не только с этой машиной
+		class function IsWorldOpen: Boolean; static;
 		// Выполнить в потоке узла и дождаться. Так к цепочке обращаются все остальные, например консоль
 		procedure InNode(const _What: TProc);
 		// Добывать на этот адрес; только внутри InNode. Прежняя добыча, если была, кончается
 		procedure StartMining(const _Address: TzAddress; _Threads: Integer);
 		procedure StopMining;
+		// Хранилище больше не пишет (EzDisk), и узлу пора закрыться. Зовётся один раз из потока узла, поэтому закрывать должен кто-то другой
+		property OnTrouble: TProc read FOnTrouble write FOnTrouble;
 		property Miner: TzMiner read FMiner;
 		property Node: TzNode read FNode;  // только внутри InNode
 	end;
@@ -122,12 +136,13 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.IOUtils,
+	soldo.params,
 	soldo.template,
 	z.net.endpoint;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_CLOSED_WORLD = 'This node is not for the live network yet: only 127.0.0.1 and [::1], not %s';
-	S_NO_LISTEN = 'Cannot listen on %s: %s';
+	S_NO_LISTEN = 'Cannot listen on %s. If the port is taken, write another one into the settings: [net] listen=';
 //----------------------------------------------------------------------------------------------------------------------
 const
 	BOOK_NAME = 'peers.txt';
@@ -259,7 +274,8 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 // TzNet
 //----------------------------------------------------------------------------------------------------------------------
-constructor TzNet.Create(_Chain: TzChain; const _Setup: TzNodeSetup; const _Listen: TArray<TzPeerAddress>; const _Folder: string; const _OnLog: TProc<string>);
+constructor TzNet.Create(_Chain: TzChain; const _Setup: TzNodeSetup; const _Listen: TArray<TzPeerAddress>; const _Folder: string; const _OnLog: TProc<string>;
+	const _Names: TArray<TArray<string>>);
 var
 	address: TzPeerAddress;
 	sockets: TArray<TSocket>;
@@ -277,7 +293,14 @@ begin
 	for address in _Listen do
 		begin
 			CheckAllowed(address);
-			if not zTcpListen(address.ToEndpoint, sockets, error) then raise Exception.CreateFmt(S_NO_LISTEN, [address.ToString, error]);
+			if not zTcpListen(address.ToEndpoint, sockets, error)
+			then
+				begin
+					// слушаем всюду, а IPv6 на этой машине выключен: хватит и IPv4
+					if address.IsV4 or not address.IsNone or (FListeners=nil) then raise Exception.CreateFmt(S_NO_LISTEN, [error]);
+					if Assigned(FOnLog) then FOnLog(Format(S_NO_LISTEN, [error]));
+					Continue;
+				end;
 			FListeners:=FListeners+sockets;
 		end;
 	FNode:=TzNode.Create(_Chain, _Setup, Self,
@@ -288,6 +311,8 @@ begin
 	FNode.Book.Load(TPath.Combine(FFolder, BOOK_NAME));
 	FNode.Pool.Load(TPath.Combine(FFolder, POOL_NAME));
 	zSpawn(NodeLoop, @FThreads, NODE_STACK_KB);
+	FGiven:=_Setup;
+	if _Names<>nil then FNames:=AskNames(_Names, TakeNames);
 	for i:=0 to High(FListeners) do Listen(FListeners[i]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -295,6 +320,7 @@ destructor TzNet.Destroy;
 var
 	i: Integer;
 begin
+	if FNames<>nil then FNames.Close;
 	FStop:=True;
 	if FSignal<>nil then FSignal.SetEvent;
 	// Каждый поток замечает флаг сам, не позже чем через полсекунды; звонящий — через срок звонка
@@ -303,8 +329,14 @@ begin
 	if FNode<>nil
 	then
 		begin
-			FNode.Book.Save(TPath.Combine(FFolder, BOOK_NAME));
-			FNode.Pool.Save(TPath.Combine(FFolder, POOL_NAME));
+			// Место на диске могло кончиться, но и без этих двух файлов узел проживёт
+			try
+				FNode.Book.Save(TPath.Combine(FFolder, BOOK_NAME));
+				FNode.Pool.Save(TPath.Combine(FFolder, POOL_NAME));
+			except
+				on e: Exception do
+					if Assigned(FOnLog) then FOnLog('ERROR '+e.ClassName+': '+e.Message);
+			end;
 		end;
 	FNode.Free;
 	FWires.Free;
@@ -315,14 +347,45 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+class function TzNet.IsWorldOpen: Boolean;
+begin
+	Result:=IS_WORLD_OPEN or IsTestNetwork;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 class function TzNet.IsAllowed(const _Address: TzPeerAddress): Boolean;
 begin
-	Result:=IS_WORLD_OPEN or _Address.IsLoopback;
+	Result:=IsWorldOpen or _Address.IsLoopback;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 class procedure TzNet.CheckAllowed(const _Address: TzPeerAddress);
 begin
 	if not IsAllowed(_Address) then raise Exception.CreateFmt(S_CLOSED_WORLD, [_Address.ToString]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Поток справочника принёс адреса одного из списков. Дальше — в потоке узла
+procedure TzNet.TakeNames(_Group: Integer; const _Addresses: TArray<TzPeerAddress>);
+var
+	addresses: TArray<TzPeerAddress>;
+begin
+	addresses:=_Addresses;
+	Post(
+		procedure
+		var
+			address: TzPeerAddress;
+			good: TArray<TzPeerAddress>;
+		begin
+			good:=nil;
+			for address in addresses do
+				if IsAllowed(address) then good:=good+[address]
+				else if not FIsWarned and Assigned(FOnLog)
+				then
+					begin
+						FIsWarned:=True;           // имена спрашивают снова и снова, а сказать довольно раз
+						FOnLog(Format(S_CLOSED_WORLD, [address.ToString]));
+					end;
+			FFound[_Group]:=good;
+			FNode.Learn(FGiven.Friends+FFound[0], FGiven.Only+FFound[1], FGiven.Seeds+FFound[2]);
+		end);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // ОЧЕРЕДЬ СОБЫТИЙ
@@ -351,7 +414,7 @@ var
 	what: TProc;
 	ticked: UInt64;
 	wire: TzNetWire;
-	isSaying: Boolean;
+	isSaying, isSick: Boolean;
 begin
 	ticked:=GetTickCount64;
 	isSaying:=False;
@@ -359,13 +422,20 @@ begin
 		try
 			while NextEvent(what) do what();
 			what:=nil;
+			isSick:=FNode.Chain.Store.IsSpoiled;
+			if isSick and not FIsTold and Assigned(FOnTrouble)
+			then
+				begin
+					FIsTold:=True;
+					FOnTrouble();
+				end;
 			if GetTickCount64-ticked>=TICK_MS
 			then
 				begin
 					ticked:=GetTickCount64;
-					if not FStop then FNode.Tick;
+					if not FStop and not isSick then FNode.Tick;
 				end;
-			if FMiner<>nil then FeedMiner;
+			if (FMiner<>nil) and not isSick then FeedMiner;
 			if FStop and not isSaying
 			then
 				begin
@@ -374,7 +444,7 @@ begin
 					for wire in FWires do wire.Hang;
 				end;
 			// Есть блоки, ждущие суда, — берём один и снова к событиям; нет — спим до следующего
-			if FStop or not FNode.Work then FSignal.WaitFor(100);
+			if FStop or isSick or not FNode.Work then FSignal.WaitFor(100);
 		except
 			// Ошибка не чужих данных (их ловит узел), а наша. Узел жив, но молчать о ней нельзя
 			on e: Exception do

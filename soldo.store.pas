@@ -44,6 +44,12 @@ uses
 	soldo.chainfile;
 //----------------------------------------------------------------------------------------------------------------------
 type
+	// Диск подвёл: кончилось место, пропал провод, файл заперт. Что теперь лежит в базе, а что только в памяти, узел не знает, и работать дальше нельзя: новые блоки легли бы на дыру.
+	// Выход один — закрыться, ничего больше не записав. На диске останется последнее сохранённое, и новый запуск продолжит с него
+	EzDisk = class(Exception);
+	// Папку держит другой узел, который сейчас работает
+	EzTaken = class(Exception);
+//----------------------------------------------------------------------------------------------------------------------
 	TzStore = class;
 //----------------------------------------------------------------------------------------------------------------------
 	// Книга монет на диске
@@ -86,10 +92,15 @@ type
 		FMarks: TStack<UInt32>;                // метки: сколько блоков было, когда их ставили
 		FCommitted: UInt64;                    // когда последний раз сохранили, мс
 		FPause: UInt64;                        // сколько ждать до следующего раза
+		FTrouble: string;                  // чем подвёл диск; пусто — ничем
 		FIsOpen: Boolean;
 		FAddBlock, FFindBlock, FGetBlock, FGetHashes, FGetTxs, FRemoveBlock: TzSqlQuery;
 		FAddPayment, FFindPayment, FRemovePayment: TzSqlQuery;
 		procedure TakeFile;
+		procedure Write(const _What: TProc);
+		function GetIsSpoiled: Boolean;
+		procedure DoPush(const _Stored: TzStoredBlock; const _Hash: TzHash);
+		function DoPop: TzStoredBlock;
 		procedure CutTail;
 		procedure CheckLast;
 		procedure CheckNetwork;
@@ -128,6 +139,12 @@ type
 		// Сколько платежей, вместе с платежами майнеров, от начала до этого блока включительно
 		function TxCountAt(_Height: UInt32): UInt64;
 		property Book: TzStoreBook read FBook;
+		// Ошибка случилась посреди суда над блоком. Если это беда с диском — дальше ни шагу: EzDisk
+		procedure Suspect(_Error: TObject);
+		// Писать больше нельзя: см. EzDisk
+		property IsSpoiled: Boolean read GetIsSpoiled;
+		// Для проверок: устроить базе беду
+		property Base: TzSqlite read FBase;
 		property Old: TzChainFile read FOld;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -171,6 +188,7 @@ const
 resourcestring
 	S_SHORT_FILE = 'The file %s is damaged: it is shorter than the base says';
 	S_TAKEN = 'Another node is running with the folder %s. Every node needs a folder of its own';
+	S_DISK = 'The folder %s cannot be written, the node has to stop. What has been saved is whole, the next start goes on from it. The reason: %s';
 	S_NOT_THERE = 'The block %d is not where the base says. If its chain has been moved, put the new folder into the settings';
 	S_NO_BLOCK = 'There is no block %d, the last one is %d';
 	S_NO_OLD = 'A part of the blocks is in the chain of another node, and its folder is not in the settings';
@@ -350,7 +368,7 @@ end;
 destructor TzStore.Destroy;
 begin
 	// С незакрытой меткой сюда попадают только из-за ошибки посреди блока: половину блока сохранять нельзя, база забудет её сама
-	if FIsOpen and (FMarks.Count=0) then Commit;
+	if FIsOpen and not IsSpoiled and (FMarks.Count=0) then Commit;
 	FBook.Free;
 	FBase.Free;
 	FFile.Free;
@@ -370,7 +388,7 @@ begin
 	then
 		begin
 			probe:=FileOpen(name, fmOpenReadWrite or fmShareDenyWrite);
-			if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then raise Exception.CreateFmt(S_TAKEN, [FFolder]);
+			if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then raise EzTaken.CreateFmt(S_TAKEN, [FFolder]);
 			if probe<>INVALID_HANDLE_VALUE then FileClose(probe);
 		end;
 	if TFile.Exists(name) then FFile:=TFileStream.Create(name, fmOpenReadWrite or fmShareDenyWrite)
@@ -589,6 +607,27 @@ begin
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Push(const _Stored: TzStoredBlock; const _Hash: TzHash);
+begin
+	Write(
+		procedure
+		begin
+			DoPush(_Stored, _Hash);
+		end);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzStore.Pop: TzStoredBlock;
+var
+	stored: TzStoredBlock;
+begin
+	Write(
+		procedure
+		begin
+			stored:=DoPop;
+		end);
+	Result:=stored;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzStore.DoPush(const _Stored: TzStoredBlock; const _Hash: TzHash);
 var
 	w: TzWriter;
 	data: TBytes;
@@ -619,7 +658,7 @@ begin
 	Inc(FCount);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-function TzStore.Pop: TzStoredBlock;
+function TzStore.DoPop: TzStoredBlock;
 var
 	i: Integer;
 	id: TzHash;
@@ -643,25 +682,66 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 // МЕТКИ И ДИСК
 //----------------------------------------------------------------------------------------------------------------------
+// Всё, что меняет базу или файл. Ошибка здесь — не чужой негодный блок, а беда с диском, и после неё — больше ни одной записи
+procedure TzStore.Write(const _What: TProc);
+begin
+	if IsSpoiled then raise EzDisk.CreateFmt(S_DISK, [FFolder, FTrouble]);
+	try
+		_What();
+	except
+		on e: Exception do
+			begin
+				if e is EzBroken then raise;       // блок не сходится с базой: это не диск, скажет сам
+				FTrouble:=e.ClassName+', '+e.Message;
+				raise EzDisk.CreateFmt(S_DISK, [FFolder, FTrouble]);
+			end;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzStore.GetIsSpoiled: Boolean;
+begin
+	Result:=FTrouble<>'';
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzStore.Suspect(_Error: TObject);
+begin
+	if IsSpoiled or not ((_Error is EzSqlite) or (_Error is EStreamError) or (_Error is EOSError) or (_Error is EInOutError)) then Exit;
+	FTrouble:=_Error.ClassName+', '+Exception(_Error).Message;
+	raise EzDisk.CreateFmt(S_DISK, [FFolder, FTrouble]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Mark;
 begin
-	FBase.Exec('savepoint m'+IntToStr(FMarks.Count));
+	Write(
+		procedure
+		begin
+			FBase.Exec('savepoint m'+IntToStr(FMarks.Count));
+		end);
 	FMarks.Push(FCount);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Keep;
 begin
 	FMarks.Pop;
-	FBase.Exec('release m'+IntToStr(FMarks.Count));
+	Write(
+		procedure
+		begin
+			FBase.Exec('release m'+IntToStr(FMarks.Count));
+		end);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Return;
-var
-	name: string;
 begin
 	FCount:=FMarks.Pop;
-	name:='m'+IntToStr(FMarks.Count);
-	FBase.Exec('rollback to '+name+'; release '+name);
+	// при нехватке места SQLite иногда отменяет всё сразу, и тогда метки уже нет: сохранённое цело, а память узла — нет
+	Write(
+		procedure
+		var
+			name: string;
+		begin
+			name:='m'+IntToStr(FMarks.Count);
+			FBase.Exec('rollback to '+name+'; release '+name);
+		end);
 	FBook.Forget;
 	// Только теперь: при смене ветки строка этого блока могла быть снята, и вернула её лишь отмена
 	FTxCount:=0;
@@ -670,12 +750,16 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Commit;
 begin
-	Assert(FMarks.Count=0);
-	// Порядок важен: база не должна узнать о блоке раньше, чем он окажется на диске
-	if FIsDirty and not FlushFileBuffers(FFile.Handle) then RaiseLastOSError;
-	FIsDirty:=False;
-	FBase.Exec('insert or replace into about(name, value) values(''end'', '+IntToStr(FEnd)+')');
-	FBase.Exec('commit; begin');
+	Assert(IsSpoiled or (FMarks.Count=0));
+	Write(
+		procedure
+		begin
+			// Порядок важен: база не должна узнать о блоке раньше, чем он окажется на диске
+			if FIsDirty and not FlushFileBuffers(FFile.Handle) then RaiseLastOSError;
+			FIsDirty:=False;
+			FBase.Exec('insert or replace into about(name, value) values(''end'', '+IntToStr(FEnd)+')');
+			FBase.Exec('commit; begin');
+		end);
 	FCommitted:=GetTickCount64;
 end;
 //----------------------------------------------------------------------------------------------------------------------

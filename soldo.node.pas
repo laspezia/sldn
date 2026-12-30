@@ -57,6 +57,8 @@ type
 		Port: Word;                        // где принимаем гостей; ноль — никому не говорить
 		Only: TArray<TzPeerAddress>;       // только эти соседи и никакие другие
 		Friends: TArray<TzPeerAddress>;    // эти — в первую очередь
+		Seeds: TArray<TzPeerAddress>;      // к этим — только если больше не к кому: посевные узлы
+		IsOnly: Boolean;                   // есть «только эти», даже если адресов за их именами пока не нашли
 		Wanted: Integer;                   // скольких соседей искать самим
 		GuestLimit: Integer;
 		GuestLimitFromHost: Integer;
@@ -164,8 +166,12 @@ type
 		property Book: TzPeerBook read FBook;
 		property Neighbours: TzNeighbours read FNeighbours;
 		property Sync: TzSync read FSync;
+		// За именами из настроек нашлись адреса, может быть новые
+		procedure Learn(const _Friends, _Only, _Seeds: TArray<TzPeerAddress>);
 		// Соседи, которые представились
 		function FriendCount: Integer;
+		// Звоним туда, соединены или недавно не дозвонились
+		function IsWaitedFor(const _Address: TzPeerAddress): Boolean;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
@@ -241,6 +247,11 @@ end;
 function TzNode.Now_: UInt64;
 begin
 	Result:=FClock();
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNode.IsWaitedFor(const _Address: TzPeerAddress): Boolean;
+begin
+	Result:=FCalls.ContainsKey(_Address) or FFailures.ContainsKey(_Address);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNode.FriendCount: Integer;
@@ -829,6 +840,13 @@ begin
 		if not n.IsGone and (n.Aim=aimTalk) and (n.IsIntroduced and (n.Id=_Peer.Id) or not n.IsGuest and (n.Address=_Peer.Address)) then Exit(True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+procedure TzNode.Learn(const _Friends, _Only, _Seeds: TArray<TzPeerAddress>);
+begin
+	FSetup.Friends:=_Friends;
+	FSetup.Only:=_Only;
+	FSetup.Seeds:=_Seeds;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzNode.CallOne(const _Address: TzPeerAddress);
 begin
 	FCalls.AddOrSetValue(_Address, Now_);
@@ -869,7 +887,7 @@ procedure TzNode.Dial;
 	end;
 	//------------------------------------------------------------------------------------------------------------------
 begin
-	if FSetup.Only<>nil
+	if FSetup.IsOnly or (FSetup.Only<>nil)
 	then
 		begin
 			CallAll(FSetup.Only);
@@ -880,6 +898,8 @@ begin
 	CallSome(FBook.Known, FSetup.Wanted*7 div 10);
 	CallSome(FBook.Heard, FSetup.Wanted);
 	CallSome(FBook.Known, FSetup.Wanted);
+	// Звонить некому и никто не отвечает: новый узел или пролежавший полгода. Посевной узел — обычный узел, с ним и останемся, а об остальных он расскажет
+	if (FriendCount=0) and (FCalls.Count=0) then CallAll(FSetup.Seeds);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 end.

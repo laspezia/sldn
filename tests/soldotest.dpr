@@ -77,6 +77,8 @@ uses
 	soldo.rpc in '..\soldo.rpc.pas',
 	sldn.miner in '..\sldn.miner.pas',
 	sldn.http in '..\sldn.http.pas',
+	sldn.log in '..\sldn.log.pas',
+	sldn.names in '..\sldn.names.pas',
 	sldn.settings in '..\sldn.settings.pas',
 	sldn.net in '..\sldn.net.pas',
 	soldolab in 'soldolab.pas',
@@ -4147,6 +4149,32 @@ begin
 		d:=t.Town.Build(nil, setup);
 		t.Town.Live(600);
 		Check((d.Calls>=20) and (d.Calls<=60), Format('calls in ten minutes when there is nobody else: %d', [d.Calls]));
+		// посевной узел: к нему — только когда больше не к кому
+		setup:=TzNodeSetup.Usual;
+		setup.Seeds:=[a.Address];
+		d:=t.Town.Build(nil, setup);
+		t.Town.Live(100);
+		Check((d.Friends>=2) and (Length(d.Node.Book.Known)>=1), Format('a newcomer finds everybody through a seed node: %d', [d.Friends]));
+		setup:=TzNodeSetup.Usual;
+		setup.Friends:=[a.Address];
+		setup.Seeds:=[nobody];
+		d:=t.Town.Build(nil, setup);
+		t.Town.Live(300);
+		i:=d.Friends;
+		Check((i>0) and not d.Node.IsWaitedFor(nobody), 'who has friends does not trouble the seeds');
+		// имена названы, а адресов за ними пока нет: звонить кому попало всё равно нельзя
+		setup:=TzNodeSetup.Usual;
+		setup.IsOnly:=True;
+		setup.Friends:=[a.Address];
+		d:=t.Town.Build(nil, setup);
+		t.Town.Live(60);
+		Check(d.Calls=0, 'only the named ones, though nobody knows yet where they are');
+		d.Node.Learn(nil, [b.Address], nil);
+		t.Town.Live(60);
+		i:=0;
+		for n in d.Node.Neighbours do
+			if not n.IsGuest and not (n.Address=b.Address) then Inc(i);
+		Check((d.Friends>0) and (i=0), 'and now it is known');
 	finally
 		if Failed>0 then t.Tell(12);
 		t.Free;
@@ -4330,6 +4358,7 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TestSockets;
 var
+	names: TArray<TArray<string>>;
 	lab: TzLab;
 	chains: array[0..1] of TzChain;
 	nets: array[0..1] of TzNet;
@@ -4424,8 +4453,15 @@ begin
 		begin
 			setup:=TzNodeSetup.Usual;
 			setup.Port:=places[i].Port;
-			if i=1 then setup.Friends:=[places[0], limits[0]];
-			nets[i]:=TzNet.Create(chains[i], setup, [places[i]], chains[i].Store.Folder, note);
+			names:=nil;
+			// второй знает первого только по имени
+			if i=1
+			then
+				begin
+					setup.Friends:=[limits[0]];
+					names:=[['localhost:'+IntToStr(port), 'no-such-node.invalid:1'], nil, nil];
+				end;
+			nets[i]:=TzNet.Create(chains[i], setup, [places[i]], chains[i].Store.Folder, note, names);
 		end;
 	for k:=0 to 60 do Bother(k);
 	Check(Wait(function: Boolean begin Result:=countOf(1)=601; end), 'the second node has caught up over the sockets, '+UIntToStr(countOf(1)));
@@ -4893,6 +4929,9 @@ begin
 		Check(Send(['POST /x HTTP/1.1'#13#10'Content-Length: 10'#13#10#13#10'abc'])='', 'half a body is waited for');
 		Check(asked=0, 'none of them has been asked');
 		Check(Send([Ask('/x', '', 'Origin: http://evil.example'#13#10)]).StartsWith('HTTP/1.1 403') and (asked=0), 'a page of a stranger');
+		Check(AskNode(place, '', '', '/path', 'word', 3000, text) and (text='/path word 4'), 'we can ask too: '+text);
+		Check(not AskNode(place, '', '', '/break', '', 3000, text) and (text='broken'), 'and hear of an error: '+text);
+		Check(not AskNode(TzPeerAddress.FromV4(127, 0, 0, 1, 1), '', '', '/x', '', 3000, text) and (text<>''), 'and that there is nobody: '+text);
 	finally
 		http.Free;
 	end;
@@ -4907,6 +4946,8 @@ begin
 		end);
 	try
 		Check(Send([Ask('/x', '')]).StartsWith('HTTP/1.1 401'), 'no password');
+		Check(not AskNode(place, 'me', 'ward', '/x', '', 3000, text) and (text='Authorization required'), 'we do not get in with a wrong one: '+text);
+		Check(not AskNode(place, 'me', 'word', '/x', '', 3000, text) and (text='HTTP/1.1 404 Not Found'), 'and do with the right one: '+text);
 		Check(Send([Ask('/x', '', 'Authorization: Basic bWU6d29yZQ=='#13#10)]).StartsWith('HTTP/1.1 401'), 'a wrong one');
 		text:=Send([Ask('/x', '', 'AUTHORIZATION: Basic bWU6d29yZA=='#13#10'Origin: http://my.example'#13#10)]);
 		Check(text.StartsWith('HTTP/1.1 404') and text.Contains('Access-Control-Allow-Origin: http://my.example'), 'the right one from the right page');
@@ -4920,10 +4961,17 @@ type
 		function StartMining(const _Address: TzAddress; _Threads: Integer): Boolean; override;
 		procedure StopMining; override;
 		procedure StopAll; override;
+		function Command(const _Line: string; out _Text: string): Integer; override;
 	end;
 	TSilentPhone = class(TzPhone)
 		procedure Call(const _Address: TzPeerAddress; _Aim: TzAim); override;
 	end;
+//----------------------------------------------------------------------------------------------------------------------
+function TSilentHost.Command(const _Line: string; out _Text: string): Integer;
+begin
+	_Text:='<'+_Line+'>';
+	Result:=7;
+end;
 //----------------------------------------------------------------------------------------------------------------------
 function TSilentHost.StartMining(const _Address: TzAddress; _Threads: Integer): Boolean;
 begin
@@ -5175,7 +5223,8 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure StartChains;
 const
-	OTHERS: array[0..10, 0..1] of string = (
+	OTHERS: array[0..11, 0..1] of string = (
+		('disk', 'a disk that fails'),
 		('town', 'a town of nodes'),
 		('crash', 'a node killed at any moment'),
 		('storm 1', 'the first storm in the town'),
@@ -5363,6 +5412,162 @@ begin
 	TDirectory.Delete(CrashFolder, True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// БЕДА С ДИСКОМ посреди блока, посреди сохранения и посреди перехода на другую ветку. Узел обязан остановиться и больше ничего не писать, а открытый заново — продолжить, будто беды не было
+procedure TestDisk;
+var
+	lab: TzLab;
+	blocks, side: TArray<TzLabBlock>;
+	stopped: array[0..2] of Integer;       // сколько раз какая беда случилась
+	i: Integer;
+	//------------------------------------------------------------------------------------------------------------------
+	// _Kind: 0 — кончилось место в базе, 1 — файл блоков не пишется, 2 — базу заперла другая программа. _When — через сколько блоков, _Pages — сколько места ещё есть
+	procedure Try_(_Kind, _When, _Pages: Integer);
+	var
+		chain: TzChain;
+		store: TzStore;
+		name, reason: string;
+		other: TFileStream;
+		base: TzSqlite;
+		over: TOverlapped;
+		i, k, before: Integer;
+	begin
+		name:=Format('disk%d-%d-%d', [_Kind, _When, _Pages]);
+		chain:=OpenLab(40, name);
+		store:=chain.Store;
+		other:=nil;
+		base:=nil;
+		reason:='';
+		try
+			for k:=1 to _When do chain.Take(blocks[k].Block, blocks[k].Txs);
+			store.Commit;
+			case _Kind of
+				0: store.Base.Exec('pragma max_page_count='+IntToStr(store.Base.Scalar('select page_count from pragma_page_count()')+_Pages));
+				1:
+					begin
+						other:=TFileStream.Create(TPath.Combine(store.Folder, 'blocks.data'), fmOpenRead or fmShareDenyNone);
+						over:=Default(TOverlapped);
+						over.Offset:=other.Size+_Pages*300;
+						Check(LockFileEx(other.Handle, LOCKFILE_EXCLUSIVE_LOCK or LOCKFILE_FAIL_IMMEDIATELY, 0, 1000000, 0, over), 'the file is locked');
+					end;
+				2:
+					begin
+						store.Base.Exec('pragma busy_timeout=20');
+						base:=TzSqlite.Create(TPath.Combine(store.Folder, 'node.db'));
+						base.Exec('begin immediate');
+					end;
+			end;
+			try
+				for k:=_When+1 to High(blocks) do
+					begin
+						chain.Take(blocks[k].Block, blocks[k].Txs);
+						// ветка от этого же места, работы в ней больше: переход
+						if k=_When+3 then for i:=0 to High(side) do chain.Take(side[i].Block, side[i].Txs);
+						if k mod 3=0 then store.Commit;
+					end;
+			except
+				on e: EzDisk do reason:=e.Message;
+			end;
+			if reason=''
+			then
+				begin
+					CheckSameAsFresh(chain, name);     // места хватило
+					Exit;
+				end;
+			Inc(stopped[_Kind]);
+			Check(store.IsSpoiled, name+': the store is closed');
+			before:=0;
+			try
+				chain.Take(blocks[1].Block, blocks[1].Txs);        // знакомый блок ничего не пишет, и на него можно ответить
+				chain.Take(blocks[High(blocks)].Block, blocks[High(blocks)].Txs);
+				store.Commit;
+			except
+				on EzDisk do before:=1;
+			end;
+			Check(before=1, name+': nothing is written after that');
+		finally
+			other.Free;
+			base.Free;
+			if reason<>''
+			then
+				begin
+					chain.Free;
+					store.Free;
+				end
+			else CloseLab(chain);
+		end;
+
+		// новый запуск: последнее сохранённое цело, и цепочка идёт дальше
+		chain:=TzChain.Create(TzStore.Create(TPath.Combine(LabFolder, name), ''));
+		before:=chain.Tail.Height;
+		Check(before>_When, name+': what has been saved is there');
+		for k:=1 to High(blocks) do chain.Take(blocks[k].Block, blocks[k].Txs);
+		for i:=0 to High(side) do chain.Take(side[i].Block, side[i].Txs);
+		for k:=1 to High(blocks) do chain.Take(blocks[k].Block, blocks[k].Txs);
+		Check(chain.Has(blocks[High(blocks)].Hash) or chain.Has(side[High(side)].Hash), name+': and it goes on');
+		CheckSameAsFresh(chain, name);
+		CloseLab(chain);
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+var
+	when, pages: Integer;
+	block: TzLabBlock;
+begin
+	ForgetCheckpoints;
+	ForkHeight:=40;
+	FillChar(stopped, SizeOf(stopped), 0);
+	lab:=TzLab.Create(77);
+	try
+		block:=lab.Blocks[0];
+		blocks:=[block];
+		for i:=1 to 46 do
+			begin
+				block:=lab.Make(block, 200, 2*Ord(i>25), nil, lfNone);
+				blocks:=blocks+[block];
+			end;
+		// от тридцать второго блока, быстрее и потому труднее
+		side:=nil;
+		block:=blocks[32];
+		for i:=1 to 8 do
+			begin
+				block:=lab.Make(block, 1, Ord(i=2), nil, lfNone);
+				side:=side+[block];
+			end;
+		for when:=30 to 33 do
+			for pages:=0 to 5 do Try_(0, when, pages*pages);
+		for when:=30 to 33 do
+			for pages:=0 to 3 do Try_(1, when, pages*4);
+		Try_(2, 31, 0);
+	finally
+		lab.Free;
+	end;
+	Check((stopped[0]>=8) and (stopped[1]>=8) and (stopped[2]=1), Format('the disk has failed %d, %d and %d times', [stopped[0], stopped[1], stopped[2]]));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TestLog;
+var
+	log: TzNodeLog;
+	folder, today: string;
+	i: Integer;
+begin
+	folder:=TPath.Combine(LabFolder, 'log');
+	if TDirectory.Exists(folder) then TDirectory.Delete(folder, True);
+	TDirectory.CreateDirectory(folder);
+	today:=FormatDateTime('yyyy-mm-dd', Date)+'.txt';
+	for i:=1 to 40 do TFile.WriteAllText(TPath.Combine(folder, FormatDateTime('yyyy-mm-dd', Date-i)+'.txt'), 'x');
+	TFile.WriteAllText(TPath.Combine(folder, '2001-01-01.old'), 'x');
+	TFile.WriteAllText(TPath.Combine(folder, '2001-99-01.txt'), 'x');
+	log:=TzNodeLog.Create(folder, False, 30);
+	try
+		log.Write('first');
+		log.Write('вторая');
+	finally
+		log.Free;
+	end;
+	Check(Length(TDirectory.GetFiles(folder))=33, 'thirty days, today and what is not ours');
+	Check((Length(TFile.ReadAllLines(TPath.Combine(folder, today)))=2) and TFile.ReadAllText(TPath.Combine(folder, today), TEncoding.UTF8).EndsWith('  вторая'#13#10), 'two lines');
+	TDirectory.Delete(folder, True);
+end;
+//----------------------------------------------------------------------------------------------------------------------
 // Файл настроек. Ошибка в нём — это узел, который слушает не там или держит цепочку не там, и хозяин узнаёт об этом последним
 procedure TestSettings;
 var
@@ -5408,8 +5613,8 @@ begin
 			'and every one works');
 		addresses:=settings.Addresses('net', 'listen');
 		Check((Length(addresses)=1) and (addresses[0].ToString='127.0.0.1:33711'), 'a port alone is a port of this computer');
-		addresses:=settings.Addresses('net', 'friends');
-		Check((Length(addresses)=2) and (addresses[0].Port=33721) and (addresses[1].ToString='[::1]:33731'), 'two friends');
+		words:=settings.Places('net', 'friends', addresses);
+		Check((Length(words)=1) and (words[0]='node.example:33711') and (Length(addresses)=2) and (addresses[0].Port=33721) and (addresses[1].ToString='[::1]:33731'), 'two friends');
 
 		Open('[net]'#13#10'listen=33721;127.0.0.1:33722 , [::1]:33723'#13#10'lisen=5'#13#10'#only=1.2.3.4:5'#13#10'[ports]'#13#10'p2p=1'#13#10'[node]'#13#10'folder = "D:\my chain"');
 		Check(Length(settings.Addresses('net', 'listen'))=3, 'three places to listen at');
@@ -5457,6 +5662,7 @@ end;
 // Правила, которым нужны часы, и контрольные точки из файла
 procedure TestClockAndPoints;
 var
+	hashAt: TFunc<UInt32, TzHash>;
 	lab: TzLab;
 	chain: TzChain;
 	block, other: TzLabBlock;
@@ -5536,6 +5742,19 @@ begin
 	Check((Loads('100 '+b)=-1) and (Loads('300 '+a+#10'300 '+b)=-1) and (Loads('300')=-1) and (Loads('300 '+a+'a')=-1) and (Loads('300 '+Copy(a, 2))=-1)
 		and (Loads('300 '+a+' 400 '+b)=-1) and (Loads('-300 '+a)=-1) and (Loads('0 '+a)=-1) and (Loads('5000000000 '+a)=-1) and (Loads('20x '+a)=-1), 'wrong files');
 	Check(LastCheckpoint=200, 'a wrong file adds nothing');
+	// свои точки для других: известные и новые, но не ближе тысячи блоков к концу
+	for i:=0 to 1 do
+		begin
+			if i=0 then ForgetCheckpoints;
+			hashAt:=
+				function(_Height: UInt32): TzHash
+				begin
+					Result:=HashOf(TBytes.Create(Byte(_Height div 5000)));
+				end;
+			Check(SaveCheckpoints(name, 11000, hashAt)=1+i, 'one checkpoint in eleven thousand blocks');
+			Check(SaveCheckpoints(name, 11001, hashAt)=2, 'and two in one block more');
+			Check((LoadCheckpoints(name)=2*Ord(i=0)) and (LastCheckpoint=10000) and IsCheckpointRight(5000, hashAt(5000)) and not IsCheckpointRight(5000, hashAt(10000)), 'the file is read back');
+		end;
 
 	// точка появилась позже блоков, и блок на её высоте другой: узел возвращается к последнему верному
 	chain:=OpenLab(FORK_HEIGHT_MAIN, 'points');
@@ -5825,6 +6044,12 @@ begin
 			Writeln(StoreDigest(ParamStr(2), True));
 			Exit;
 		end;
+	if ParamStr(1)='disk'
+	then
+		begin
+			TestDisk;
+			Exit;
+		end;
 	if ParamStr(1)='owncoin'
 	then
 		begin
@@ -5895,6 +6120,7 @@ begin
 					Writeln('Clocks and checkpoints');
 					TestClockAndPoints;
 					TestSettings;
+					TestLog;
 					TestPeers;
 				end;
 			Writeln('Branches as at the C++ node, a town of nodes, real sockets, and a node killed at any moment');

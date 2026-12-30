@@ -69,6 +69,8 @@ uses
 	sldn.miner in 'sldn.miner.pas',
 	sldn.http in 'sldn.http.pas',
 	sldn.net in 'sldn.net.pas',
+	sldn.log in 'sldn.log.pas',
+	sldn.names in 'sldn.names.pas',
 	sldn.settings in 'sldn.settings.pas',
 	sldn.console in 'sldn.console.pas',
 	sldn.service in 'sldn.service.pas';

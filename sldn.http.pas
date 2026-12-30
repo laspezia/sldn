@@ -61,6 +61,9 @@ type
 		destructor Destroy; override;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
+// Наоборот: самим спросить узел, который уже работает. False — не ответил, почему — в _Answer
+function AskNode(const _Address: TzPeerAddress; const _User, _Password, _Path, _Body: string; _LimitMs: Integer; out _Answer: string): Boolean;
+//----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
 implementation
 //----------------------------------------------------------------------------------------------------------------------
@@ -70,7 +73,7 @@ uses
 	z.net.endpoint;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
-	S_NO_LISTEN = 'Cannot answer wallets on %s: %s';
+	S_NO_LISTEN = 'Cannot answer wallets on %s. If the port is taken, write another one into the settings: [rpc] listen=';
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzHttp.Create(const _Setup: TzHttpSetup; const _Answer: TzHttpAnswer);
 var
@@ -88,7 +91,7 @@ begin
 		FCredentials:='Basic '+TNetEncoding.Base64String.Encode(FSetup.User+':'+FSetup.Password);
 	for address in FSetup.Listen do
 		begin
-			if not zTcpListen(address.ToEndpoint, sockets, error) then raise Exception.CreateFmt(S_NO_LISTEN, [address.ToString, error]);
+			if not zTcpListen(address.ToEndpoint, sockets, error) then raise Exception.CreateFmt(S_NO_LISTEN, [error]);
 			FListeners:=FListeners+sockets;
 		end;
 	for i:=0 to High(FListeners) do Listen(FListeners[i]);
@@ -265,6 +268,71 @@ begin
 	if (_Reply.Code<>403) and (FSetup.Origin<>'') then head:=head+'Access-Control-Allow-Origin: '+FSetup.Origin+#13#10;
 	data:=TEncoding.ANSI.GetBytes(head+#13#10)+_Reply.Data;
 	Result:=zTcpSendAll(_Socket, data[0], Length(data), GetTickCount64+REQUEST_MS, @FStop, error);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function AskNode(const _Address: TzPeerAddress; const _User, _Password, _Path, _Body: string; _LimitMs: Integer; out _Answer: string): Boolean;
+var
+	socket: TSocket;
+	error, size, head, length_: Integer;
+	data, buffer: TBytes;
+	text, line: string;
+	deadline: UInt64;
+begin
+	Result:=False;
+	zNetStartup;
+	try
+		socket:=zTcpConnect(_Address.ToEndpoint, 3000, nil, error);
+		if socket=INVALID_SOCKET
+		then
+			begin
+				_Answer:=zNetErrText(error);
+				Exit;
+			end;
+		try
+			deadline:=GetTickCount64+UInt64(_LimitMs);
+			buffer:=TEncoding.UTF8.GetBytes(_Body);
+			text:='POST '+_Path+' HTTP/1.1'#13#10'Host: '+_Address.ToString+#13#10'Connection: close'#13#10'Content-Length: '+IntToStr(Length(buffer))+#13#10;
+			if _User+_Password<>'' then text:=text+'Authorization: Basic '+TNetEncoding.Base64String.Encode(_User+':'+_Password)+#13#10;
+			data:=TEncoding.ANSI.GetBytes(text+#13#10)+buffer;
+			if not zTcpSendAll(socket, data[0], Length(data), deadline, nil, error)
+			then
+				begin
+					_Answer:=zNetErrText(error);
+					Exit;
+				end;
+			data:=nil;
+			head:=-1;
+			length_:=-1;
+			SetLength(buffer, 65536);
+			repeat
+				size:=zTcpRecv(socket, buffer[0], Length(buffer), deadline, nil, error);
+				if size<=0 then Break;
+				data:=data+Copy(buffer, 0, size);
+				if head<0
+				then
+					begin
+						text:=TEncoding.ANSI.GetString(data);
+						head:=text.IndexOf(#13#10#13#10);
+						if head<0 then Continue;
+						for line in text.Substring(0, head).Split([#13#10]) do
+							if LowerCase(line).StartsWith('content-length:') then length_:=StrToIntDef(line.Substring(15).Trim, -1);
+					end;
+			until (length_>=0) and (Length(data)>=head+4+length_);
+			if head<0
+			then
+				begin
+					_Answer:=zNetErrText(error);
+					Exit;
+				end;
+			Result:=text.StartsWith('HTTP/1.1 200');
+			_Answer:=TEncoding.UTF8.GetString(data, head+4, Length(data)-head-4);
+			if not Result and (_Answer='') then _Answer:=text.Substring(0, text.IndexOf(#13));
+		finally
+			closesocket(socket);
+		end;
+	finally
+		zNetCleanup;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 end.

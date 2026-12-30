@@ -189,6 +189,12 @@ begin
 		FJudge.JudgePayment(FTail, _Tx, _Hash);
 	except
 		on e: EzRefused do Result:=e.Message;
+		else
+			begin
+				FStore.Suspect(ExceptObject);
+				FStore.Return;
+				raise;
+			end;
 	end;
 	FStore.Return;
 end;
@@ -324,6 +330,7 @@ begin
 		for i:=0 to High(stored.Txs) do stored.Txs[i].Numbers:=facts.Numbers[i];
 		FStore.Push(stored, facts.Hash);
 	except
+		FStore.Suspect(ExceptObject);
 		FStore.Return;
 		raise;
 	end;
@@ -490,10 +497,12 @@ begin
 				Inc(i);
 			end;
 	except
-		on e: EzRefused do
+		// Не только отказ: какой бы ни была ошибка, полпути — не место для остановки
+		on e: Exception do
 			begin
-				FStore.Return;
 				FTail:=before;
+				FStore.Suspect(e);
+				FStore.Return;
 				// негодный блок и всё, что на нём стоит
 				for k:=i to High(hashes) do FBranches.Remove(hashes[k]);
 				Log('The branch is refused: '+e.Message);

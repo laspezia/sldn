@@ -30,12 +30,14 @@ type
 			function StartMining(const _Address: TzAddress; _Threads: Integer): Boolean; override;
 			procedure StopMining; override;
 			procedure StopAll; override;
+			function Command(const _Line: string; out _Text: string): Integer; override;
 		end;
 	private
 		FHost: THost;
 		FRpc: TzRpc;                   // ответы
 		FHttp: TzHttp;                 //	и дверь для них; nil — закрыта
 		FOnStop: TProc;
+		FTrouble: string;              // из-за чего узел закрылся сам
 		FOnLine: TProc<string>;
 		FOld: TzChainFile;             // цепочка C++-узла
 		FStore: TzStore;               // своя
@@ -46,6 +48,7 @@ type
 		FHasView: Boolean;
 		FWork: TzWork;
 		FSettings: TzSettings;
+		FAnswer: TStringBuilder;       // не nil — печатаем не в окно, а в ответ тому, кто спросил по HTTP
 		procedure ChooseNetwork;
 		function IsTest: Boolean;
 		function GetOld: TzChainFile;
@@ -64,9 +67,15 @@ type
 		procedure OpenDoor;
 		procedure PrintSettings;
 		procedure CloseNet;
+		procedure StopSoon(_Code: Integer);
 		procedure SwitchMining(const _Words: TArray<string>);
 		procedure SwitchNet(const _Words: TArray<string>);
 		procedure PrintLine(_Line: string);
+		procedure Say(const _Text: string);
+		procedure SayLine(const _Text: string = '');
+		function IsForRunning(const _Words: TArray<string>): Boolean;
+		function AskRunning(const _Words: TArray<string>; const _Why: string): Integer;
+		procedure WriteCheckpoints;
 		function ExecuteAnywhere(const _Words: TArray<string>): Boolean;
 		procedure Adopt(const _Words: TArray<string>);
 		procedure TakeBack(const _Words: TArray<string>);
@@ -86,6 +95,8 @@ type
 		procedure OpenNet;
 		// Программу попросили закончиться по HTTP. Не задано — выходим сами
 		property OnStop: TProc read FOnStop write FOnStop;
+		// Почему узел попросил себя остановить; пусто — попросили его
+		property Trouble: string read FTrouble;
 		// Куда писать о происходящем; не задано — в окно
 		property OnLine: TProc<string> read FOnLine write FOnLine;
 		function NodeFolder: string;
@@ -115,7 +126,8 @@ uses
 	soldo.messages,
 	soldo.neighbour,
 	soldo.node,
-	soldo.walk;
+	soldo.walk,
+	z.u.json;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_NO_FOLDER = 'Where is the chain? Write the folder with chain.data into %s: [%s] %s=';
@@ -168,6 +180,11 @@ resourcestring
 	S_SETTINGS = 'Settings: %s';
 	S_SETTINGS_MADE = 'Settings: %s. There was no such file, now there is: write the folder and the ports into it';
 	S_UNKNOWN_SETTING = 'There is no such setting: %s';
+	S_WRONG_PORT = 'Expected a port in %s: [%s] outside=, not %s';
+	S_NO_DOOR = 'It can be asked, if there is a port in %s: [rpc] listen=';
+	S_NOT_FOR_RUNNING = 'A node that is running does not do it: stop it first';
+	S_NO_ANSWER = 'It does not answer on %s: %s';
+	S_CHECKPOINTS_WRITTEN = '%d checkpoints are in %s';
 	S_NEIGHBOURS = 'neighbours';
 	S_IN_NETWORK = 'network has';
 	S_NEIGHBOUR_LINE = '  %-28s %s  %12s blocks  %5d s';
@@ -209,6 +226,7 @@ const
 		'  tx <height> <number>  a payment of another block'#13#10+
 		'  list <from> [count]   a line for each block'#13#10+
 		'  checkpoints           compare the blocks with the checkpoints, takes a second'#13#10+
+		'  checkpoints write     put them and newer ones of this chain into a file for other nodes'#13#10+
 		'  rules [to]            check every block from the first one, takes about ten minutes'#13#10+
 		'  rules [to] rings=N    the same with the signature of every N-th ring; rings=1 is all of them and many hours'#13#10+
 		'  rules [to] rings=N works=N from=H   and the work of every N-th block, both from the height H on'#13#10+
@@ -227,6 +245,7 @@ const
 		''#13#10+
 		'  Only as arguments of the program: sldn run works without this prompt, sldn service install makes it a Windows service'#13#10+
 		'  sldn --config-file <file> ...   other settings: so one computer keeps several nodes'#13#10+
+		'  If the node works already, as a service too, sldn <command> asks it: [rpc] listen= must be there'#13#10+
 		'  help, exit';
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzNodeConsole.Create(_Settings: TzSettings);
@@ -271,6 +290,17 @@ begin
 		end;
 	Writeln('  ', _Line);
 	Flush(Output);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Ответ на команду: в окно, а спросили по HTTP — туда
+procedure TzNodeConsole.Say(const _Text: string);
+begin
+	if FAnswer<>nil then FAnswer.Append(_Text) else Write(_Text);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzNodeConsole.SayLine(const _Text: string);
+begin
+	Say(_Text+#13#10);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.NodeFolder: string;
@@ -339,7 +369,7 @@ begin
 		raise Exception.CreateFmt(S_NO_BLOCK, [NumberToStr(Chain.Count-1)]);
 	FView:=TzBlockView.Load(Chain, UInt32(_Height));
 	FHasView:=True;
-	Write(ShowBlock(FView, FWork));
+	Say(ShowBlock(FView, FWork));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowList(const _Words: TArray<string>);
@@ -353,8 +383,8 @@ begin
 	if Length(_Words)>2 then count:=Number(_Words[2]);
 	if first+count>Chain.Count then count:=Int64(Chain.Count)-first;
 	if count<=0 then raise Exception.CreateFmt(S_NO_BLOCK, [NumberToStr(Chain.Count-1)]);
-	Writeln(ShowListHead);
-	for height:=first to first+UInt32(count)-1 do Writeln(ShowListLine(TzBlockView.Load(Chain, height)));
+	SayLine(ShowListHead);
+	for height:=first to first+UInt32(count)-1 do SayLine(ShowListLine(TzBlockView.Load(Chain, height)));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowTx(const _Words: TArray<string>);
@@ -370,9 +400,9 @@ begin
 	else
 		raise Exception.Create(S_USAGE_TX);
 	end;
-	Write(ShowTransaction(FView, Integer(Number(_Words[High(_Words)]))));
+	Say(ShowTransaction(FView, Integer(Number(_Words[High(_Words)]))));
 	// Номера монет кольца мало что говорят. Своя база знает, откуда каждая
-	if FStore<>nil then Write(ShowRings(FView, Integer(Number(_Words[High(_Words)])), FStore.Book));
+	if FStore<>nil then Say(ShowRings(FView, Integer(Number(_Words[High(_Words)])), FStore.Book));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // ПРОВЕРКИ
@@ -393,11 +423,27 @@ begin
 			else
 				begin
 					Inc(wrong);
-					Writeln(Format(S_WRONG_CHECKPOINT, [NumberToStr(point.Height), hash.ToHex, point.Hash.ToHex]));
+					SayLine(Format(S_WRONG_CHECKPOINT, [NumberToStr(point.Height), hash.ToHex, point.Hash.ToHex]));
 				end;
 		end;
-	Writeln(Format(S_CHECKPOINTS, [right+wrong, Length(AllCheckpoints), right, wrong]));
+	SayLine(Format(S_CHECKPOINTS, [right+wrong, Length(AllCheckpoints), right, wrong]));
 	Result:=wrong=0;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Точки для других узлов: у кого цепочка заведомо верная, тот и пишет. Второму узлу файл кладут в его папку
+procedure TzNodeConsole.WriteCheckpoints;
+var
+	name: string;
+	count: Integer;
+begin
+	Node;                                      // открыть
+	name:=TPath.Combine(FStore.Folder, CHECKPOINTS_NAME);
+	count:=SaveCheckpoints(name, FStore.Count,
+		function(_Height: UInt32): TzHash
+		begin
+			Result:=FStore.BlockHash(_Height);
+		end);
+	SayLine(Format(S_CHECKPOINTS_WRITTEN, [count, name]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.CheckRules(const _Words: TArray<string>): Boolean;
@@ -427,7 +473,7 @@ begin
 	report:=TzReport.Create(
 		procedure(_Line: string)
 		begin
-			Writeln('  ', _Line);
+			SayLine('  '+_Line);
 		end);
 	try
 		walk:=TzWalk.Create(report);
@@ -452,23 +498,23 @@ begin
 				then
 					begin
 						shown:=watch.ElapsedMilliseconds;
-						Writeln(Format(S_PROGRESS, [NumberToStr(first), NumberToStr(last), UInt64(first)*100 div last, shown div 1000]));
+						SayLine(Format(S_PROGRESS, [NumberToStr(first), NumberToStr(last), UInt64(first)*100 div last, shown div 1000]));
 						Flush(Output);
 					end;
 			end;
-		Writeln;
-		Writeln(Format(S_CHECKED, [NumberToStr(last), watch.ElapsedMilliseconds div 1000]));
-		Writeln(S_TRANSACTIONS, NumberToStr(walk.TxCount));
-		Writeln(S_COINS_MADE, NumberToStr(walk.Book.CoinCount), ', of ', NumberToStr(walk.Book.AmountCount), S_SUMS);
-		Writeln(S_COINS_SPENT, NumberToStr(walk.Book.SpentCount));
-		Writeln(S_FEES, MoneyToStr(walk.Fees), ' SLD');
-		Writeln(S_MONEY, MoneyToStr(walk.Tail.Generated), ' SLD');
-		Writeln(S_LAST_BLOCK, walk.Tail.Hash.ToHex);
-		for line in report.ToLines do Writeln('  ', line);
-		Writeln(S_RINGS, NumberToStr(walk.Judge.RingsChecked), S_OF, NumberToStr(walk.Judge.RingCount));
-		Writeln(S_WORKS, NumberToStr(walk.Judge.WorksChecked), S_OF, NumberToStr(last-1));
-		if report.BrokenCount=0 then Writeln(S_ALL_HOLD)
-		else Writeln(S_BROKEN, NumberToStr(report.BrokenCount));
+		SayLine;
+		SayLine(Format(S_CHECKED, [NumberToStr(last), watch.ElapsedMilliseconds div 1000]));
+		SayLine(S_TRANSACTIONS+NumberToStr(walk.TxCount));
+		SayLine(S_COINS_MADE+NumberToStr(walk.Book.CoinCount)+', of '+NumberToStr(walk.Book.AmountCount)+S_SUMS);
+		SayLine(S_COINS_SPENT+NumberToStr(walk.Book.SpentCount));
+		SayLine(S_FEES+MoneyToStr(walk.Fees)+' SLD');
+		SayLine(S_MONEY+MoneyToStr(walk.Tail.Generated)+' SLD');
+		SayLine(S_LAST_BLOCK+walk.Tail.Hash.ToHex);
+		for line in report.ToLines do SayLine('  '+line);
+		SayLine(S_RINGS+NumberToStr(walk.Judge.RingsChecked)+S_OF+NumberToStr(walk.Judge.RingCount));
+		SayLine(S_WORKS+NumberToStr(walk.Judge.WorksChecked)+S_OF+NumberToStr(last-1));
+		if report.BrokenCount=0 then SayLine(S_ALL_HOLD)
+		else SayLine(S_BROKEN+NumberToStr(report.BrokenCount));
 		Result:=report.BrokenCount=0;
 	finally
 		walk.Free;
@@ -511,7 +557,7 @@ begin
 				then
 					begin
 						Inc(wrong);
-						Writeln(Format(S_NO_WORK, [NumberToStr(height), hash.ToHex]));
+						SayLine(Format(S_NO_WORK, [NumberToStr(height), hash.ToHex]));
 					end;
 				Inc(count);
 				Inc(height, step);
@@ -519,11 +565,11 @@ begin
 				then
 					begin
 						shown:=watch.ElapsedMilliseconds;
-						Writeln(Format(S_WORK_PROGRESS, [NumberToStr(count), NumberToStr(all), shown div 1000]));
+						SayLine(Format(S_WORK_PROGRESS, [NumberToStr(count), NumberToStr(all), shown div 1000]));
 						Flush(Output);
 					end;
 			end;
-		Writeln(Format(S_WORK_DONE, [NumberToStr(count), watch.ElapsedMilliseconds div 1000, NumberToStr(wrong)]));
+		SayLine(Format(S_WORK_DONE, [NumberToStr(count), watch.ElapsedMilliseconds div 1000, NumberToStr(wrong)]));
 		Result:=wrong=0;
 	finally
 		SetPriorityClass(GetCurrentProcess, NORMAL_PRIORITY_CLASS);
@@ -534,15 +580,15 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowStatus;
 begin
-	Write(ShowChain(FNode.Store));
-	Writeln('  ', S_BRANCHES.PadRight(14), FNode.BranchCount);
+	Say(ShowChain(FNode.Store));
+	SayLine('  '+S_BRANCHES.PadRight(14)+IntToStr(FNode.BranchCount));
 	if FNet=nil then Exit;
-	Writeln('  ', S_NEIGHBOURS.PadRight(14), FNet.Node.FriendCount);
-	Writeln('  ', S_IN_NETWORK.PadRight(14), NumberToStr(FNet.Node.Sync.CountInNetwork));
-	Writeln('  ', S_WAITING.PadRight(14), FNet.Node.Pool.Count);
+	SayLine('  '+S_NEIGHBOURS.PadRight(14)+IntToStr(FNet.Node.FriendCount));
+	SayLine('  '+S_IN_NETWORK.PadRight(14)+NumberToStr(FNet.Node.Sync.CountInNetwork));
+	SayLine('  '+S_WAITING.PadRight(14)+IntToStr(FNet.Node.Pool.Count));
 	if FNet.Miner=nil then Exit;
-	if FNet.Miner.IsPaused then Writeln('  ', S_MINING.PadRight(14), Format(S_MINING_PAUSED, [FNet.Miner.ThreadCount]))
-	else Writeln('  ', S_MINING.PadRight(14), Format(S_MINING_LINE, [FNet.Miner.ThreadCount, FormatFloat('0.0', FNet.Miner.Speed, TFormatSettings.Invariant)]));
+	if FNet.Miner.IsPaused then SayLine('  '+S_MINING.PadRight(14)+Format(S_MINING_PAUSED, [FNet.Miner.ThreadCount]))
+	else SayLine('  '+S_MINING.PadRight(14)+Format(S_MINING_LINE, [FNet.Miner.ThreadCount, FormatFloat('0.0', FNet.Miner.Speed, TFormatSettings.Invariant)]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // СЕТЬ
@@ -573,7 +619,7 @@ begin
 	FreeAndNil(FHost);
 	if FNet=nil then Exit;
 	FreeAndNil(FNet);
-	FNode.Store.Commit;
+	if not FNode.Store.IsSpoiled then FNode.Store.Commit;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Узлов на компьютере бывает несколько, и первым делом видно, чьи это настройки. Опечатка в имени — тоже: сама она себя не выдаст
@@ -589,20 +635,46 @@ procedure TzNodeConsole.OpenNet;
 var
 	setup: TzNodeSetup;
 	listen_: TArray<TzPeerAddress>;
+	names: TArray<TArray<string>>;
+	name, outside: string;
+	port: Integer;
 	address: TzPeerAddress;
 begin
 	Node;                                      // открыть
 	setup:=TzNodeSetup.Usual;
-	listen_:=FSettings.Addresses(FSettings.NET, KEY_LISTEN);
-	setup.Friends:=FSettings.Addresses(FSettings.NET, 'friends');
-	setup.Only:=FSettings.Addresses(FSettings.NET, 'only');
+	// Одно число — порт для всех, если узлу вообще можно говорить с чужими. Пробной сети чужие ни к чему, пока их не назвали
+	listen_:=FSettings.Addresses(FSettings.NET, KEY_LISTEN, TzNet.IsWorldOpen and not IsTest);
+	SetLength(names, 3);
+	names[0]:=FSettings.Places(FSettings.NET, 'friends', setup.Friends);
+	names[1]:=FSettings.Places(FSettings.NET, 'only', setup.Only);
+	names[2]:=FSettings.Places(FSettings.NET, 'seeds', setup.Seeds);
+	setup.IsOnly:=(setup.Only<>nil) or (names[1]<>nil);
+	for address in setup.Friends+setup.Only+setup.Seeds do TzNet.CheckAllowed(address);
+	// в закрытом мире посевные узлы недостижимы, и спрашивать о них незачем
+	if TzNet.IsWorldOpen and not IsTest then
+		for name in SEED_NODES do names[2]:=names[2]+[name];
 	setup.LoneFile:=TPath.Combine(FStore.Folder, LONE_NAME);
 	if listen_<>nil then setup.Port:=listen_[0].Port;
+	outside:=FSettings.Text(FSettings.NET, 'outside');
+	if (outside<>'') and (not TryStrToInt(outside, port) or (port<1) or (port>65535)) then raise Exception.CreateFmt(S_WRONG_PORT, [FSettings.FileName, FSettings.NET, outside]);
+	if outside<>'' then setup.Port:=port;
+	if FSettings.Flag(FSettings.NET, 'hide') then setup.Port:=0;
 	PrintSettings;
 	if IsTest then PrintLine(S_NET_TEST);
 	for address in listen_ do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
 	if listen_=nil then PrintLine(S_NET_DEAF);
-	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine);
+	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine, names);
+	FNet.OnTrouble:=
+		procedure
+		begin
+			try
+				FStore.Commit;                     // сам и скажет, что случилось
+			except
+				on e: Exception do FTrouble:=e.Message;
+			end;
+			PrintLine(FTrouble);
+			StopSoon(3);
+		end;
 	OpenDoor;
 	StartMining;
 end;
@@ -653,21 +725,23 @@ begin
 	Console.FNet.StopMining;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-// Мы сейчас в потоке узла, а ждать его конца он сам не может: закончит другой поток, и чуть позже, чтобы ответ успел уйти
 procedure TzNodeConsole.THost.StopAll;
-var
-	console_: TzNodeConsole;
 begin
-	console_:=Console;
+	Console.StopSoon(0);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Мы сейчас в потоке узла, а ждать его конца он сам не может: закончит другой поток, и чуть позже, чтобы ответ успел уйти
+procedure TzNodeConsole.StopSoon(_Code: Integer);
+begin
 	TThread.CreateAnonymousThread(
 		procedure
 		begin
 			Sleep(300);
-			if Assigned(console_.OnStop) then console_.OnStop()
+			if Assigned(FOnStop) then FOnStop()
 			else
 				begin
-					console_.CloseNet;
-					ExitProcess(0);        // главный поток ждёт команды с клавиатуры, и разбудить его нечем
+					CloseNet;
+					ExitProcess(_Code);        // главный поток ждёт команды с клавиатуры, и разбудить его нечем
 				end;
 		end).Start;
 end;
@@ -720,8 +794,8 @@ var
 	item: TzWaiting;
 begin
 	if FNet=nil then raise Exception.Create(S_NET_OFF);
-	Writeln(Format(S_POOL, [FNet.Node.Pool.Count, FNet.Node.Pool.Bytes]));
-	for item in FNet.Node.Pool.All do Writeln(Format(S_POOL_LINE, [item.Hash.ToHex, item.Size, MoneyToStr(item.Fee)]));
+	SayLine(Format(S_POOL, [FNet.Node.Pool.Count, FNet.Node.Pool.Bytes]));
+	for item in FNet.Node.Pool.All do SayLine(Format(S_POOL_LINE, [item.Hash.ToHex, item.Size, MoneyToStr(item.Fee)]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowPeers;
@@ -731,21 +805,21 @@ var
 	from, seen: string;
 begin
 	if FNet=nil then raise Exception.Create(S_NET_OFF);
-	if FNet.Node.FriendCount=0 then Writeln(S_NOBODY);
+	if FNet.Node.FriendCount=0 then SayLine(S_NOBODY);
 	for n in FNet.Node.Neighbours do
 		begin
 			if not n.IsIntroduced or n.IsGone then Continue;
 			if n.IsGuest then from:=S_CAME else from:=S_CALLED;
-			Writeln(Format(S_NEIGHBOUR_LINE, [n.Address.ToString, from, NumberToStr(n.Tip.Count), (GetTickCount64-n.Opened) div 1000]));
+			SayLine(Format(S_NEIGHBOUR_LINE, [n.Address.ToString, from, NumberToStr(n.Tip.Count), (GetTickCount64-n.Opened) div 1000]));
 		end;
-	Writeln(Format(S_KNOWN, [Length(FNet.Node.Book.Known)]));
+	SayLine(Format(S_KNOWN, [Length(FNet.Node.Book.Known)]));
 	for peer in FNet.Node.Book.Known do
 		begin
 			seen:=TimeToText(peer.Seen);
-			Writeln(Format(S_KNOWN_LINE, [peer.Address.ToString, seen]));
+			SayLine(Format(S_KNOWN_LINE, [peer.Address.ToString, seen]));
 		end;
-	Writeln(Format(S_HEARD, [Length(FNet.Node.Book.Heard)]));
-	for peer in FNet.Node.Book.Heard do Writeln('  ', peer.Address.ToString);
+	SayLine(Format(S_HEARD, [Length(FNet.Node.Book.Heard)]));
+	for peer in FNet.Node.Book.Heard do SayLine('  '+peer.Address.ToString);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Отдать узлу блоки старой цепочки по одному, как отдавали бы соседи. Прервать можно в любой миг: следующий раз продолжит с того же места
@@ -767,7 +841,7 @@ begin
 	if first>=last
 	then
 		begin
-			Writeln(Format(S_NOTHING_NEW, [NumberToStr(first-1)]));
+			SayLine(Format(S_NOTHING_NEW, [NumberToStr(first-1)]));
 			Exit;
 		end;
 	SetPriorityClass(GetCurrentProcess, IDLE_PRIORITY_CLASS);
@@ -791,12 +865,12 @@ begin
 				then
 					begin
 						shown:=watch.ElapsedMilliseconds;
-						Writeln(Format(S_PROGRESS, [NumberToStr(height+1), NumberToStr(last), UInt64(height+1)*100 div last, shown div 1000]));
+						SayLine(Format(S_PROGRESS, [NumberToStr(height+1), NumberToStr(last), UInt64(height+1)*100 div last, shown div 1000]));
 						Flush(Output);
 					end;
 			end;
 		Node.Store.Commit;
-		Writeln(Format(S_ADOPTED, [NumberToStr(last-first), watch.ElapsedMilliseconds div 1000, NumberToStr(Node.Judge.RingsChecked), NumberToStr(Node.Judge.WorksChecked)]));
+		SayLine(Format(S_ADOPTED, [NumberToStr(last-first), watch.ElapsedMilliseconds div 1000, NumberToStr(Node.Judge.RingsChecked), NumberToStr(Node.Judge.WorksChecked)]));
 		ShowStatus;
 	finally
 		Node.Store.Hurry(False);
@@ -838,7 +912,7 @@ begin
 	if (Length(_Words)<>3) or not TryStrToMoney(_Words[1], amount) then raise Exception.Create(S_USAGE_COIN);
 	number_:=Number(_Words[2].Replace('#', ''));
 	if not Node.Store.Book.FindHeight(amount, number_, height) then raise Exception.CreateFmt(S_NO_COIN, [MoneyToStr(amount), number_]);
-	Writeln(Format(S_COIN, [MoneyToStr(amount), number_, NumberToStr(height)]));
+	SayLine(Format(S_COIN, [MoneyToStr(amount), number_, NumberToStr(height)]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // КОМАНДЫ
@@ -869,7 +943,7 @@ var
 begin
 	Result:=True;
 	command:=LowerCase(_Words[0]);
-	if command='info' then Write(ShowChain(Chain))
+	if command='info' then Say(ShowChain(Chain))
 	else if command='block'
 	then
 		begin
@@ -883,6 +957,7 @@ begin
 	else if (command='next') or (command='prev') then raise Exception.Create(S_NOT_SHOWN)
 	else if command='tx' then ShowTx(_Words)
 	else if command='list' then ShowList(_Words)
+	else if (command='checkpoints') and (Length(_Words)>1) and SameText(_Words[1], 'write') then WriteCheckpoints
 	else if command='checkpoints' then Result:=CheckCheckpoints
 	else if command='rules' then Result:=CheckRules(_Words)
 	else if command='work' then Result:=CheckWork(_Words)
@@ -900,19 +975,118 @@ begin
 	else if command='peers' then ShowPeers
 	else if command='pool' then ShowPool
 	else if command='mine' then SwitchMining(_Words)
-	else if (command='help') or (command='?') then Writeln(HELP)
+	else if (command='help') or (command='?') then SayLine(HELP)
 	else raise Exception.CreateFmt(S_UNKNOWN, [command]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// УЖЕ РАБОТАЮЩИЙ УЗЕЛ
+//----------------------------------------------------------------------------------------------------------------------
+// Узел работает службой или в другом окне и держит свою папку, поэтому вторая копия программы открыть её не может. Тогда она спрашивает его самого — через дверь для кошельков. Цепочку
+// при этом читает и меняет по-прежнему он один. Долгих проверок так не просят: пока узел занят ответом, он ни с кем больше не говорит.
+function TzNodeConsole.IsForRunning(const _Words: TArray<string>): Boolean;
+const
+	GOOD: array[0..15] of string = ('info', 'block', 'last', 'next', 'prev', 'tx', 'list', 'find', 'coin', 'status', 'peers', 'pool', 'mine', 'rollback', 'checkpoints', 'help');
+var
+	word_: string;
+	height: Int64;
+begin
+	Result:=(Length(_Words)=1) and TryStrToInt64(_Words[0], height);
+	for word_ in GOOD do Result:=Result or SameText(word_, _Words[0]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// В потоке узла: ответ собирается целиком и уходит спросившему
+function TzNodeConsole.THost.Command(const _Line: string; out _Text: string): Integer;
+var
+	words: TArray<string>;
+	answer: TStringBuilder;
+begin
+	answer:=TStringBuilder.Create;
+	try
+		words:=_Line.Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
+		if (words=nil) or not Console.IsForRunning(words)
+		then
+			begin
+				_Text:=S_NOT_FOR_RUNNING+#13#10;
+				Exit(2);
+			end;
+		Console.FAnswer:=answer;
+		try
+			if Console.ExecuteAnywhere(words) then Result:=0 else Result:=1;
+		except
+			on e: Exception do
+				begin
+					Console.SayLine(e.Message);
+					Result:=2;
+				end;
+		end;
+		_Text:=answer.ToString;
+	finally
+		Console.FAnswer:=nil;
+		answer.Free;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNodeConsole.AskRunning(const _Words: TArray<string>; const _Why: string): Integer;
+const
+	LIMIT_MS = 60000;
+var
+	places: TArray<TzPeerAddress>;
+	ask, answer: TzJson;
+	text: string;
+begin
+	Result:=2;
+	places:=FSettings.Addresses(FSettings.RPC, KEY_LISTEN);
+	if (places=nil) or not IsForRunning(_Words)
+	then
+		begin
+			SayLine(_Why);
+			if places=nil then SayLine(Format(S_NO_DOOR, [FSettings.FileName])) else SayLine(S_NOT_FOR_RUNNING);
+			Exit;
+		end;
+	// узел слушает всюду — значит, и здесь
+	if places[0].IsNone then TzPeerAddress.TryParse('127.0.0.1:'+IntToStr(places[0].Port), places[0]);
+	answer:=nil;
+	ask:=TzJson.Create(jkDict);
+	try
+		ask.PutText('method', 'console');
+		ask.Dict('params').PutText('line', string.Join(' ', _Words));
+		if not AskNode(places[0], FSettings.Text(FSettings.RPC, 'user'), FSettings.Text(FSettings.RPC, 'password'), '/json_rpc', TEncoding.UTF8.GetString(ask.Write), LIMIT_MS, text)
+		then
+			begin
+				SayLine(_Why);
+				SayLine(Format(S_NO_ANSWER, [places[0].ToString, text]));
+				Exit;
+			end;
+		answer:=TzJson.Parse(text);
+		if answer.Has('error')
+		then
+			begin
+				SayLine(answer.Find('error').GetText('message'));
+				Exit;
+			end;
+		Say(answer.Find('result').GetText('text'));
+		Result:=Integer(answer.Find('result').GetInt('code'));
+	finally
+		answer.Free;
+		ask.Free;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.RunOnce(const _Words: TArray<string>): Integer;
+var
+	folder: string;
 begin
 	try
+		// Папку держит другой узел — выяснить это раньше всего: ответить может только он
+		folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+		if (FNode=nil) and (folder<>'') and TDirectory.Exists(folder) and IsForRunning(_Words) then Node;
 		if Execute(_Words) then Result:=0 else Result:=1;
 		Flush(Output);
 	except
+		on e: EzTaken do Result:=AskRunning(_Words, e.Message);
 		on e: Exception do
 			begin
-				Writeln(e.Message);
+				SayLine(e.Message);
 				Result:=2;
 			end;
 	end;

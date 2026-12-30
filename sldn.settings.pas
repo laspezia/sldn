@@ -30,12 +30,13 @@ type
 		RPC = 'rpc';                       // ответы кошелькам
 		MINE = 'mine';
 		SERVICE = 'service';
+		LOG = 'log';
 	private type
 		TKey = record
 			Section, Name, Sample, Help: string;
 		end;
 	private const
-		KEYS: array[0..13] of TKey = (
+		KEYS: array[0..17] of TKey = (
 			(Section: NODE; Name: 'folder'; Sample: 'D:\Soldo\node1';
 				Help: 'Where this node keeps its chain: a folder of its own, empty at first. Two nodes cannot share it'),
 			(Section: CHAIN; Name: 'folder'; Sample: 'D:\Soldo\old';
@@ -43,10 +44,16 @@ type
 			(Section: NET; Name: 'listen'; Sample: '33711';
 				Help: 'The port for other nodes: a number, or an address with a port. Several are divided by commas. Empty: nobody can come to this node.|'+
 				'Every node on one computer needs a port of its own'),
-			(Section: NET; Name: 'friends'; Sample: '127.0.0.1:33721, [::1]:33731';
-				Help: 'Nodes to connect to at once'),
+			(Section: NET; Name: 'friends'; Sample: '127.0.0.1:33721, [::1]:33731, node.example:33711';
+				Help: 'Nodes to connect to at once, by address or by name'),
 			(Section: NET; Name: 'only'; Sample: '127.0.0.1:33721';
 				Help: 'Call these nodes and nobody else. Others can still come by themselves, unless listen is empty'),
+			(Section: NET; Name: 'seeds'; Sample: 'node.example:33711';
+				Help: 'Nodes to ask about the others when there is nobody else to call. The program knows some itself'),
+			(Section: NET; Name: 'outside'; Sample: '33711';
+				Help: 'The port that is open on the router, if it is not the one in listen'),
+			(Section: NET; Name: 'hide'; Sample: '1';
+				Help: 'Do not tell other nodes how to reach this one'),
 			(Section: NET; Name: 'testnet'; Sample: '1';
 				Help: 'The test network: a chain of its own and rules of its own. It needs another folder in [node]'),
 			(Section: RPC; Name: 'listen'; Sample: '33712';
@@ -63,7 +70,9 @@ type
 			(Section: MINE; Name: 'threads'; Sample: '1';
 				Help: 'How many threads mine'),
 			(Section: SERVICE; Name: 'name'; Sample: 'sldn2';
-				Help: 'The name of the Windows service, sldn if nothing is said. Every node that is a service needs a name of its own'));
+				Help: 'The name of the Windows service, sldn if nothing is said. Every node that is a service needs a name of its own'),
+			(Section: LOG; Name: 'days'; Sample: '30';
+				Help: 'How many days the journal is kept, 0 is for ever. It is in the folder of the node, a file for each day'));
 	private
 		FFileName: string;
 		FIsNew: Boolean;
@@ -76,7 +85,10 @@ type
 		function Text(const _Section, _Name: string): string;
 		function Flag(const _Section, _Name: string): Boolean;
 		// Адреса через запятую или пробел. Одно число — порт на этой машине
-		function Addresses(const _Section, _Name: string): TArray<TzPeerAddress>;
+		// _IsEverywhere — одно число значит порт на всех адресах машины
+		function Addresses(const _Section, _Name: string; _IsEverywhere: Boolean = False): TArray<TzPeerAddress>;
+		// Узлы, названные адресом, — в _Addresses, именем — в ответ
+		function Places(const _Section, _Name: string; out _Addresses: TArray<TzPeerAddress>): TArray<string>;
 		// Имена, которых программа не знает, как «[net] lisen»
 		function Unknown: TArray<string>;
 		property FileName: string read FFileName;
@@ -94,7 +106,7 @@ uses
 	Winapi.Windows,
 	System.Classes,
 	System.IOUtils,
-	z.u.env;
+	sldn.names;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_TOP =
@@ -102,6 +114,7 @@ resourcestring
 		'; Several nodes on one computer: a file like this for each, with a folder, ports and a service name of its own, then'#13#10+
 		';   sldn --config-file D:\Soldo\node2.ini run'#13#10;
 	S_WRONG_ADDRESS = 'Expected a port or an address with a port in %s: [%s] %s=, not %s';
+	S_WRONG_PLACE = 'Expected an address or a name of a node with a port in %s: [%s] %s=, not %s';
 	S_NO_FILE_NAME = 'Name a file after '+TzSettings.OPTION;
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzSettings.Create(const _FileName: string);
@@ -112,7 +125,7 @@ var
 	utf8: TEncoding;
 begin
 	inherited Create;
-	if _FileName='' then FFileName:=TzEnv.LocalIniFile else FFileName:=TPath.GetFullPath(_FileName);
+	if _FileName='' then FFileName:=TPath.ChangeExtension(TPath.Combine(TPath.Combine(ExtractFilePath(ParamStr(0)), 'INI'), ExtractFileName(ParamStr(0))), '.ini') else FFileName:=TPath.GetFullPath(_FileName);
 	if not TFile.Exists(FFileName)
 	then
 		begin
@@ -175,7 +188,7 @@ begin
 	Result:=(Text(_Section, _Name)='1') or SameText(Text(_Section, _Name), 'true');
 end;
 //----------------------------------------------------------------------------------------------------------------------
-function TzSettings.Addresses(const _Section, _Name: string): TArray<TzPeerAddress>;
+function TzSettings.Addresses(const _Section, _Name: string; _IsEverywhere: Boolean): TArray<TzPeerAddress>;
 var
 	word_: string;
 	port: Integer;
@@ -186,10 +199,33 @@ begin
 	for word_ in Text(_Section, _Name).Split([' ', ',', ';', #9], TStringSplitOptions.ExcludeEmpty) do
 		begin
 			place:=word_;
-			if TryStrToInt(word_, port) then place:='127.0.0.1:'+word_;
+			if TryStrToInt(word_, port)
+			then
+				begin
+					place:='127.0.0.1:'+word_;
+					if _IsEverywhere and TzPeerAddress.TryParse('0.0.0.0:'+word_, address)
+					then
+						begin
+							Result:=Result+[address];
+							place:='[::]:'+word_;
+						end;
+				end;
 			if not TzPeerAddress.TryParse(place, address) then raise Exception.CreateFmt(S_WRONG_ADDRESS, [FFileName, _Section, _Name, word_]);
 			Result:=Result+[address];
 		end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzSettings.Places(const _Section, _Name: string; out _Addresses: TArray<TzPeerAddress>): TArray<string>;
+var
+	word_: string;
+	address: TzPeerAddress;
+begin
+	Result:=nil;
+	_Addresses:=nil;
+	for word_ in Text(_Section, _Name).Split([' ', ',', ';', #9], TStringSplitOptions.ExcludeEmpty) do
+		if TzPeerAddress.TryParse(word_, address) then _Addresses:=_Addresses+[address]
+		else if IsPlace(word_) then Result:=Result+[word_]
+		else raise Exception.CreateFmt(S_WRONG_PLACE, [FFileName, _Section, _Name, word_]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzSettings.Unknown: TArray<string>;

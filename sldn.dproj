@@ -168,6 +168,8 @@
         <DCCReference Include="soldo.sync.pas"/>
         <DCCReference Include="soldo.node.pas"/>
         <DCCReference Include="sldn.net.pas"/>
+        <DCCReference Include="sldn.log.pas"/>
+        <DCCReference Include="sldn.names.pas"/>
         <DCCReference Include="sldn.settings.pas"/>
         <DCCReference Include="sldn.console.pas"/>
         <BuildConfiguration Include="Base">

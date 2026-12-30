@@ -138,6 +138,15 @@ my @m=(
 ['store: папку берут двое','soldo.store.pas','if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then','if False then'],
 ['settings: опечатка в имени','sldn.settings.pas','if not isKnown then Result:=Result+','if False then Result:=Result+'],
 ['settings: одно число','sldn.settings.pas',"place:='127.0.0.1:'+word_",'place:=word_'],
+['store: пишет и после беды','soldo.store.pas','if IsSpoiled then raise EzDisk.CreateFmt(S_DISK, [FFolder, FTrouble]);',''],
+['store: беда не замечена','soldo.store.pas','if IsSpoiled or not ((_Error is EzSqlite)','if True or not ((_Error is EzSqlite)'],
+['store: закрывается, записав','soldo.store.pas','not IsSpoiled and (FMarks.Count=0)','(FMarks.Count=0)'],
+['node: посевные всегда','soldo.node.pas','if (FriendCount=0) and (FCalls.Count=0) then CallAll(FSetup.Seeds);','CallAll(FSetup.Seeds);'],
+['node: без посевных','soldo.node.pas','if (FriendCount=0) and (FCalls.Count=0) then CallAll(FSetup.Seeds);',''],
+['node: имён ещё нет — всем подряд','soldo.node.pas','if FSetup.IsOnly or (FSetup.Only<>nil)','if FSetup.Only<>nil'],
+['names: адреса не дошли','sldn.net.pas','FNode.Learn(FGiven.Friends+FFound[0],','FNode.Learn(FGiven.Friends,'],
+['log: старое не убирается','sldn.log.pas','(day<Date-FDays)','(day<Date-10*FDays)'],
+['checkpoints: слишком свежая','soldo.checkpoints.pas','while height+DEPTH<_Count do','while height+DEPTH<=_Count do'],
 );
 my ($from, $to) = ($ARGV[0] // '') =~ /^(\d+)-(\d+)$/ ? ($1, $2) : (0, $#m);
 my $project = '/z/DEV/SoldoD';
@@ -149,7 +158,7 @@ for my $i ($from .. $to) {
 	my ($name, $file, $was, $now, $which) = @{$m[$i]};
 	my $dir = "/t/SoldoD/mut/$i";
 	my $win = "T:\\SoldoD\\mut\\$i";
-	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
+	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.names.pas $project/sldn.log.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
 
 	open(my $h, '<:raw', "$dir/$file") or die "$file: $!";
 	my $text = <$h>;

@@ -149,6 +149,10 @@ var
 	// Меняет её только UseTestNetwork, один раз, до первого блока
 	ForkHeight: UInt32 = FORK_HEIGHT_MAIN;
 //----------------------------------------------------------------------------------------------------------------------
+const
+	// Узлы, у которых новичок спрашивает о прочих: те же, что у C++-узла
+	SEED_NODES: array[0..6] of string = ('s1_soldo:33711', 's2_soldo:33711', 's3_soldo:33711', 's4_soldo:33711', 's5_soldo:33711', 's6_soldo:33711', 's1_soldo:33710');
+//----------------------------------------------------------------------------------------------------------------------
 procedure UseTestNetwork;
 function IsForked(_Height: UInt64): Boolean; inline;
 function IsTestNetwork: Boolean;

@@ -3,8 +3,8 @@
 Soldo (SLD) is a coin of the CryptoNote family. Its main node is `sldd`, written in C++: [laspezia/sld](https://github.com/laspezia/sld). This is another node, written from scratch in Delphi, so that it can be read and
 understood. The rules of the network are the same, and the answers of the two are compared bit by bit.
 
-**It is still being worked on. Do not use it instead of `sldd`:** it does not connect to the live network yet, only to nodes on the same computer. For now it reads the chain, checks everything in it, keeps it, chooses
-between branches, passes payments on, answers wallets and mines in a test network.
+**It is still being worked on. Do not use it instead of `sldd`:** it does not connect to the live network yet, only to nodes on the same computer. It reads the chain, checks everything in it, keeps it, chooses between
+branches, passes payments on, answers wallets, mines in a test network and works as a Windows service. When it is ready for the live network, it will be said here.
 
 # Read the documents below to start
 
@@ -29,7 +29,10 @@ next to itself: write the folder for the chain into it.
     .\tests\make.cmd soldotest
     .\out\soldotest
 
-It takes about half a minute. The right answers to 52 thousand questions have been taken from the code of the C++ node, `tests\oracle` tells how.
+It takes about a minute. The right answers to 52 thousand questions have been taken from the code of the C++ node, `tests\oracle` tells how.
+
+The scripts in `tools` start real nodes on this computer: several nodes of one program (`many-test.ps1`), this node between two of C++ (`net-test.ps1`), a wallet and a miner (`wallet-test.ps1`), Windows services (`service-test.ps1`), half an hour of
+work under rubbish (`long-test.ps1`). The paths at their beginning are those of the author's computer.
 
 # Licence
 

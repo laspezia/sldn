@@ -15,6 +15,7 @@ unit soldo.checkpoints;
 interface
 //----------------------------------------------------------------------------------------------------------------------
 uses
+	System.SysUtils,
 	soldo.hash;
 //----------------------------------------------------------------------------------------------------------------------
 type
@@ -32,6 +33,9 @@ function CheckpointBelow(_Height: UInt32): UInt32;
 function HasCheckpoint(_Height: UInt32): Boolean;
 // Добавить точки из файла. Возвращает, сколько новых
 function LoadCheckpoints(const _FileName: string): Integer;
+// Записать все точки, какие знаем, и новые из этой цепочки: каждая пятитысячная высота, над которой уже есть тысяча блоков. Возвращает, сколько в файле.
+// Вид файла — тот же, что у C++-узла, и файлы одного годятся другому
+function SaveCheckpoints(const _FileName: string; _Count: UInt32; const _HashAt: TFunc<UInt32, TzHash>): Integer;
 // В пробной сети своя цепочка, и точки настоящей ей чужие
 procedure ForgetCheckpoints;
 // False — на этой высоте есть точка, и хеш в ней другой
@@ -41,7 +45,7 @@ function IsCheckpointRight(_Height: UInt32; const _Hash: TzHash): Boolean;
 implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
-	System.SysUtils,
+	System.Classes,
 	System.IOUtils,
 	System.Generics.Collections,
 	System.Generics.Defaults,
@@ -161,6 +165,37 @@ begin
 		then
 			raise Exception.CreateFmt('%s: the height %d is named twice', [_FileName, fresh[number].Height]);
 	Points:=fresh;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function SaveCheckpoints(const _FileName: string; _Count: UInt32; const _HashAt: TFunc<UInt32, TzHash>): Integer;
+const
+	STEP = 5000;
+	DEPTH = 1000;
+var
+	lines: TStringList;
+	point: TzCheckpoint;
+	height: UInt64;
+begin
+	lines:=TStringList.Create;
+	try
+		lines.Add('# Blocks of the Soldo chain that are known to be right: height and hash.');
+		lines.Add('# The file lies in the folder of the node and is read when it starts. Take it only from somebody you trust.');
+		for point in Points do lines.Add(UIntToStr(point.Height)+' '+point.Hash.ToHex);
+		height:=0;
+		if Points<>nil then height:=Points[High(Points)].Height;
+		height:=(height div STEP+1)*STEP;
+		while height+DEPTH<_Count do
+			begin
+				lines.Add(UIntToStr(height)+' '+_HashAt(UInt32(height)).ToHex);
+				Inc(height, STEP);
+			end;
+		Result:=lines.Count-2;
+		lines.SaveToFile(_FileName+'.new');
+		if TFile.Exists(_FileName) then TFile.Delete(_FileName);
+		TFile.Move(_FileName+'.new', _FileName);
+	finally
+		lines.Free;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 initialization

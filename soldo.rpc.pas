@@ -41,6 +41,8 @@ type
 		procedure StopMining; virtual; abstract;
 		// попросить программу закончиться; ответ при этом ещё уйдёт
 		procedure StopAll; virtual; abstract;
+		// Команда, какой её пишут с приглашения; ответ — то, что узел напечатал бы. Код выхода — как у программы
+		function Command(const _Line: string; out _Text: string): Integer; virtual; abstract;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
 	TzRpcReply = record
@@ -102,6 +104,7 @@ type
 		procedure SendTx(_Ask, _Answer: TzJson);
 		procedure StartMining(_Ask, _Answer: TzJson);
 		procedure StopMining(_Ask, _Answer: TzJson);
+		procedure Command(_Ask, _Answer: TzJson);
 		procedure StopNode(_Ask, _Answer: TzJson);
 		//--- JSON по имени
 		procedure GetBlockCount(_Ask, _Answer: TzJson);
@@ -234,6 +237,7 @@ begin
 	Method('block_json', ShowBlock);
 	Method('transaction_json', ShowTx);
 	Method('transactions_pool_json', ShowPool);
+	Method('console', Command, True);          // у C++-узла такого нет: так с узлом говорит вторая копия программы
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzRpc.Destroy;
@@ -1272,6 +1276,16 @@ begin
 			FHost.StopMining;
 			_Answer.PutText('status', STATUS_OK);
 		end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzRpc.Command(_Ask, _Answer: TzJson);
+var
+	text: string;
+begin
+	if FIsPublic then raise EzRpc.Create(ERROR_REQUEST, STATUS_PUBLIC);
+	_Answer.PutInt('code', FHost.Command(_Ask.GetText('line'), text));
+	_Answer.PutText('text', text);
+	_Answer.PutText('status', STATUS_OK);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Заготовка для отдельной программы-майнера. Метку во внешний блок она ставит сама, а в reserve_size байтов по этому месту может писать что хочет
