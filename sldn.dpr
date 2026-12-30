@@ -13,7 +13,9 @@
 //   sldn rollback <count>      - своя цепочка: снять последние блоки
 //   sldn find <hash>           - своя цепочка: блок или платёж по хешу
 //
-// Где цепочка - в INI\sldn.ini рядом с программой. Читать исходники - начиная с github.com/laspezia/DOC, how-the-node-works-RU.md: там порядок и смысл.
+//   sldn --config-file <file>  - другой файл настроек, вместе с любой командой: так на одном компьютере живут несколько узлов
+//
+// Где цепочка - в INI\sldn.ini рядом с программой, см. sldn.settings. Читать исходники - начиная с github.com/laspezia/DOC, how-the-node-works-RU.md: там порядок и смысл.
 //----------------------------------------------------------------------------------------------------------------------
 program sldn;
 //----------------------------------------------------------------------------------------------------------------------
@@ -67,6 +69,7 @@ uses
 	sldn.miner in 'sldn.miner.pas',
 	sldn.http in 'sldn.http.pas',
 	sldn.net in 'sldn.net.pas',
+	sldn.settings in 'sldn.settings.pas',
 	sldn.console in 'sldn.console.pas',
 	sldn.service in 'sldn.service.pas';
 //----------------------------------------------------------------------------------------------------------------------
@@ -82,6 +85,8 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 var
 	console: TzNodeConsole;
+	settings: TzSettings;
+	words: TArray<string>;
 	code: Integer;
 	oldCP: UINT;
 begin
@@ -89,21 +94,30 @@ begin
 	SetConsoleOutputCP(CP_UTF8);
 	SetTextCodePage(Output, CP_UTF8);
 	Randomize;
-	if RunWithoutPrompt(Arguments, code)
-	then
-		begin
-			ExitCode:=code;
-			Flush(Output);
-			if oldCP<>0 then SetConsoleOutputCP(oldCP);
-			Exit;
-		end;
-	console:=TzNodeConsole.Create;
+	settings:=nil;
+	console:=nil;
 	try
-		if ParamCount=0 then console.RunPrompt else ExitCode:=console.RunOnce(Arguments);
-		// «sldn net» — включить сеть и остаться
-		if console.IsNetOn then console.RunPrompt;
+		try
+			words:=Arguments;
+			settings:=TzSettings.Create(TzSettings.TakeFileName(words));
+			if RunWithoutPrompt(settings, words, code) then ExitCode:=code
+			else
+				begin
+					console:=TzNodeConsole.Create(settings);
+					if words=nil then console.RunPrompt else ExitCode:=console.RunOnce(words);
+					// «sldn net» — включить сеть и остаться
+					if console.IsNetOn then console.RunPrompt;
+				end;
+		except
+			on e: Exception do
+				begin
+					Writeln(e.Message);
+					ExitCode:=2;
+				end;
+		end;
 	finally
 		console.Free;
+		settings.Free;
 		Flush(Output);
 		if oldCP<>0 then SetConsoleOutputCP(oldCP);
 	end;

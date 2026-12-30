@@ -17,6 +17,7 @@ uses
 	soldo.peers,
 	soldo.address,
 	soldo.rpc,
+	sldn.settings,
 	sldn.http,
 	sldn.net;
 //----------------------------------------------------------------------------------------------------------------------
@@ -44,8 +45,7 @@ type
 		FView: TzBlockView;            // последний показанный блок: next, prev и tx считают от него
 		FHasView: Boolean;
 		FWork: TzWork;
-		function Setting(const _Section: string; const _Key: string = 'folder'): string;
-		function Addresses(const _Key: string; const _Section: string = 'net'): TArray<TzPeerAddress>;
+		FSettings: TzSettings;
 		procedure ChooseNetwork;
 		function IsTest: Boolean;
 		function GetOld: TzChainFile;
@@ -62,6 +62,7 @@ type
 		procedure ShowPool;
 		procedure StartMining;
 		procedure OpenDoor;
+		procedure PrintSettings;
 		procedure CloseNet;
 		procedure SwitchMining(const _Words: TArray<string>);
 		procedure SwitchNet(const _Words: TArray<string>);
@@ -74,7 +75,8 @@ type
 		function CheckWork(const _Words: TArray<string>): Boolean;
 		function Execute(const _Words: TArray<string>): Boolean;
 	public
-		constructor Create;
+		// Настройки остаются за тем, кто их дал
+		constructor Create(_Settings: TzSettings);
 		destructor Destroy; override;
 		// код выхода программы: 0 — всё хорошо, 1 — проверка нашла расхождение, 2 — ошибка
 		function RunOnce(const _Words: TArray<string>): Integer;
@@ -101,10 +103,8 @@ implementation
 uses
 	Winapi.Windows,
 	System.Classes,
-	System.IniFiles,
 	System.IOUtils,
 	System.Diagnostics,
-	z.u.env,
 	soldo.hash,
 	soldo.tx,
 	soldo.params,
@@ -165,7 +165,9 @@ resourcestring
 	S_RPC_LISTENS = 'Wallets are answered on %s';
 	S_NET_DEAF = 'Nobody can come to this node: [net] listen= is empty';
 	S_NET_TEST = 'It is the test network';
-	S_WRONG_ADDRESS = 'Expected an address with a port in [%s] %s=, not %s';
+	S_SETTINGS = 'Settings: %s';
+	S_SETTINGS_MADE = 'Settings: %s. There was no such file, now there is: write the folder and the ports into it';
+	S_UNKNOWN_SETTING = 'There is no such setting: %s';
 	S_NEIGHBOURS = 'neighbours';
 	S_IN_NETWORK = 'network has';
 	S_NEIGHBOUR_LINE = '  %-28s %s  %12s blocks  %5d s';
@@ -188,18 +190,8 @@ resourcestring
 	S_HELLO = 'sldn, a Soldo node being written in Delphi. It reads the chain, checks it, keeps its own and talks to the nodes of this computer only';
 //----------------------------------------------------------------------------------------------------------------------
 const
-	INI_OLD = 'chain';                 // [chain] folder= — папка C++-узла, только чтение
-	INI_NODE = 'node';                 // [node] folder= — своя
-	INI_FOLDER = 'folder';
-	INI_NET = 'net';                   // [net]: какая сеть и с кем соединяться
-	INI_TEST = 'testnet';              // 1 — пробная сеть, своя цепочка и свои правила
-	INI_LISTEN = 'listen';             // 127.0.0.1:33711
-	INI_FRIENDS = 'friends';           // с кем соединиться сразу
-	INI_ONLY = 'only';                 // только с этими и ни с кем больше
-	INI_RPC = 'rpc';                   // [rpc] listen= — отвечать кошелькам; user=, password=, origin=, public=
-	INI_MINE = 'mine';                 // [mine] address= — начать добывать вместе с сетью, threads=
-	INI_ADDRESS = 'address';
-	INI_THREADS = 'threads';
+	KEY_FOLDER = 'folder';
+	KEY_LISTEN = 'listen';
 	LONE_NAME = 'alone.txt';
 	PORTION = 2048;                    // блоков за одно чтение
 	PROGRESS_SECONDS = 15;
@@ -234,11 +226,13 @@ const
 		'  mine <address> [threads], mine off'#13#10+
 		''#13#10+
 		'  Only as arguments of the program: sldn run works without this prompt, sldn service install makes it a Windows service'#13#10+
+		'  sldn --config-file <file> ...   other settings: so one computer keeps several nodes'#13#10+
 		'  help, exit';
 //----------------------------------------------------------------------------------------------------------------------
-constructor TzNodeConsole.Create;
+constructor TzNodeConsole.Create(_Settings: TzSettings);
 begin
-	inherited;
+	inherited Create;
+	FSettings:=_Settings;
 	FWork:=TzWork.Create;
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -252,29 +246,9 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-function TzNodeConsole.Setting(const _Section, _Key: string): string;
-var
-	ini: TIniFile;
-begin
-	ini:=TIniFile.Create(TzEnv.LocalIniFile);
-	try
-		Result:=ini.ReadString(_Section, _Key, '');
-		// пустой ключ в готовом файле понятнее, чем описание, где и что написать
-		if (Result='') and not ini.ValueExists(_Section, _Key)
-		then
-			try
-				ini.WriteString(_Section, _Key, '');
-			except
-				on EIniFileException do ;      // у службы на это нет прав, да и не для неё подсказка
-			end;
-	finally
-		ini.Free;
-	end;
-end;
-//----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.IsTest: Boolean;
 begin
-	Result:=Setting(INI_NET, INI_TEST)='1';
+	Result:=FSettings.Flag(FSettings.NET, 'testnet');
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Раньше, чем прочитан первый блок: от этого зависят правила
@@ -285,19 +259,6 @@ begin
 	if not IsTest then Exit;
 	UseTestNetwork;
 	ForgetCheckpoints;
-end;
-//----------------------------------------------------------------------------------------------------------------------
-function TzNodeConsole.Addresses(const _Key, _Section: string): TArray<TzPeerAddress>;
-var
-	text: string;
-	address: TzPeerAddress;
-begin
-	Result:=nil;
-	for text in Setting(_Section, _Key).Split([' ', ',', ';'], TStringSplitOptions.ExcludeEmpty) do
-		begin
-			if not TzPeerAddress.TryParse(text, address) then raise Exception.CreateFmt(S_WRONG_ADDRESS, [_Section, _Key, text]);
-			Result:=Result+[address];
-		end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.PrintLine(_Line: string);
@@ -314,12 +275,12 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.NodeFolder: string;
 begin
-	Result:=Setting(INI_NODE);
+	Result:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.OldFolder: string;
 begin
-	if IsTest then Result:='' else Result:=Setting(INI_OLD);
+	if IsTest then Result:='' else Result:=FSettings.Text(FSettings.CHAIN, KEY_FOLDER);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.GetOld: TzChainFile;
@@ -329,8 +290,8 @@ begin
 	if FOld=nil
 	then
 		begin
-			folder:=Setting(INI_OLD);
-			if folder='' then raise Exception.CreateFmt(S_NO_FOLDER, [TzEnv.LocalIniFile, INI_OLD, INI_FOLDER]);
+			folder:=FSettings.Text(FSettings.CHAIN, KEY_FOLDER);
+			if folder='' then raise Exception.CreateFmt(S_NO_FOLDER, [FSettings.FileName, FSettings.CHAIN, KEY_FOLDER]);
 			FOld:=TzChainFile.Create(folder);
 		end;
 	Result:=FOld;
@@ -344,11 +305,11 @@ begin
 	then
 		begin
 			ChooseNetwork;
-			folder:=Setting(INI_NODE);
-			if folder='' then raise Exception.CreateFmt(S_NO_NODE, [TzEnv.LocalIniFile, INI_NODE, INI_FOLDER]);
+			folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+			if folder='' then raise Exception.CreateFmt(S_NO_NODE, [FSettings.FileName, FSettings.NODE, KEY_FOLDER]);
 			if TFile.Exists(TPath.Combine(folder, CHECKPOINTS_NAME)) then LoadCheckpoints(TPath.Combine(folder, CHECKPOINTS_NAME));
 			// у пробной сети цепочка своя, и старая ей ни к чему
-			if IsTest then FStore:=TzStore.Create(folder, '', PrintLine) else FStore:=TzStore.Create(folder, Setting(INI_OLD), PrintLine);
+			if IsTest then FStore:=TzStore.Create(folder, '', PrintLine) else FStore:=TzStore.Create(folder, FSettings.Text(FSettings.CHAIN, KEY_FOLDER), PrintLine);
 			FNode:=TzChain.Create(FStore, PrintLine);
 		end;
 	Result:=FNode;
@@ -358,7 +319,7 @@ function TzNodeConsole.GetChain: TzBlockSource;
 var
 	folder: string;
 begin
-	folder:=Setting(INI_NODE);
+	folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
 	// в новой папке пока один первый блок, и показывать там нечего
 	if (folder<>'') and TDirectory.Exists(folder) and (Node.Tail.Height>1) then Result:=FStore else Result:=Old;
 end;
@@ -615,23 +576,33 @@ begin
 	FNode.Store.Commit;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Узлов на компьютере бывает несколько, и первым делом видно, чьи это настройки. Опечатка в имени — тоже: сама она себя не выдаст
+procedure TzNodeConsole.PrintSettings;
+var
+	name: string;
+begin
+	if FSettings.IsNew then PrintLine(Format(S_SETTINGS_MADE, [FSettings.FileName])) else PrintLine(Format(S_SETTINGS, [FSettings.FileName]));
+	for name in FSettings.Unknown do PrintLine(Format(S_UNKNOWN_SETTING, [name]));
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.OpenNet;
 var
 	setup: TzNodeSetup;
-	listen: TArray<TzPeerAddress>;
+	listen_: TArray<TzPeerAddress>;
 	address: TzPeerAddress;
 begin
 	Node;                                      // открыть
 	setup:=TzNodeSetup.Usual;
-	listen:=Addresses(INI_LISTEN);
-	setup.Friends:=Addresses(INI_FRIENDS);
-	setup.Only:=Addresses(INI_ONLY);
+	listen_:=FSettings.Addresses(FSettings.NET, KEY_LISTEN);
+	setup.Friends:=FSettings.Addresses(FSettings.NET, 'friends');
+	setup.Only:=FSettings.Addresses(FSettings.NET, 'only');
 	setup.LoneFile:=TPath.Combine(FStore.Folder, LONE_NAME);
-	if listen<>nil then setup.Port:=listen[0].Port;
+	if listen_<>nil then setup.Port:=listen_[0].Port;
+	PrintSettings;
 	if IsTest then PrintLine(S_NET_TEST);
-	for address in listen do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
-	if listen=nil then PrintLine(S_NET_DEAF);
-	FNet:=TzNet.Create(FNode, setup, listen, FStore.Folder, PrintLine);
+	for address in listen_ do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
+	if listen_=nil then PrintLine(S_NET_DEAF);
+	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine);
 	OpenDoor;
 	StartMining;
 end;
@@ -643,15 +614,15 @@ var
 	address: TzPeerAddress;
 begin
 	setup:=Default(TzHttpSetup);
-	setup.Listen:=Addresses(INI_LISTEN, INI_RPC);
+	setup.Listen:=FSettings.Addresses(FSettings.RPC, KEY_LISTEN);
 	if setup.Listen=nil then Exit;
 	for address in setup.Listen do TzNet.CheckAllowed(address);
-	setup.User:=Setting(INI_RPC, 'user');
-	setup.Password:=Setting(INI_RPC, 'password');
-	setup.Origin:=Setting(INI_RPC, 'origin');
+	setup.User:=FSettings.Text(FSettings.RPC, 'user');
+	setup.Password:=FSettings.Text(FSettings.RPC, 'password');
+	setup.Origin:=FSettings.Text(FSettings.RPC, 'origin');
 	FHost:=THost.Create;
 	FHost.Console:=Self;
-	FRpc:=TzRpc.Create(FNet.Node, FHost, Setting(INI_RPC, 'public')='1');
+	FRpc:=TzRpc.Create(FNet.Node, FHost, FSettings.Flag(FSettings.RPC, 'public'));
 	FHttp:=TzHttp.Create(setup,
 		function(const _Path: string; const _Body: TBytes): TzRpcReply
 		var
@@ -707,8 +678,8 @@ var
 	address: string;
 	threads: Integer;
 begin
-	address:=Setting(INI_MINE, INI_ADDRESS);
-	threads:=StrToIntDef(Setting(INI_MINE, INI_THREADS), 1);
+	address:=FSettings.Text(FSettings.MINE, 'address');
+	threads:=StrToIntDef(FSettings.Text(FSettings.MINE, 'threads'), 1);
 	if address='' then Exit;
 	FNet.InNode(
 		procedure
@@ -789,7 +760,7 @@ var
 	shown: Int64;
 begin
 	source:=Node.Store.Old;
-	if source=nil then raise Exception.CreateFmt(S_NO_FOLDER, [TzEnv.LocalIniFile, INI_OLD, INI_FOLDER]);
+	if source=nil then raise Exception.CreateFmt(S_NO_FOLDER, [FSettings.FileName, FSettings.CHAIN, KEY_FOLDER]);
 	last:=source.Count;
 	if (Length(_Words)>1) and (Number(_Words[1])<last) then last:=Number(_Words[1])+1;
 	first:=Node.Store.Count;
@@ -959,6 +930,8 @@ var
 begin
 	Writeln(S_HELLO);
 	Writeln(HELP);
+	Writeln;
+	PrintSettings;
 	repeat
 		Writeln;
 		Write('> ');

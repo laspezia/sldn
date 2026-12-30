@@ -11,6 +11,7 @@ between branches, passes payments on, answers wallets and mines in a test networ
 | English | По-русски |
 |---|---|
 | [How a node works](https://github.com/laspezia/DOC/blob/main/how-the-node-works-EN.md) | [Как работает узел](https://github.com/laspezia/DOC/blob/main/how-the-node-works-RU.md) |
+| [The file of settings, several nodes on one computer](https://github.com/laspezia/DOC/blob/main/settings-sldn-EN.md) | [Файл настроек, несколько узлов на одном компьютере](https://github.com/laspezia/DOC/blob/main/settings-sldn-RU.md) |
 
 All the documents of Soldo: [laspezia/DOC](https://github.com/laspezia/DOC). The comments in the code are in Russian.
 
@@ -20,7 +21,8 @@ Delphi 12, Windows x64, nothing else is needed:
 
     .\build.cmd sldn.dproj Release
 
-The program is in the folder `out`. `sldn help` lists the commands, `INI\sldn.ini` next to the program names the folders and the network.
+The program is in the folder `out`. `sldn help` lists the commands. At the first start the program makes a file of settings with explanations, `INI\sldn.ini`
+next to itself: write the folder for the chain into it.
 
 # Checks
 

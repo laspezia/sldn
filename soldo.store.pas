@@ -89,7 +89,8 @@ type
 		FIsOpen: Boolean;
 		FAddBlock, FFindBlock, FGetBlock, FGetHashes, FGetTxs, FRemoveBlock: TzSqlQuery;
 		FAddPayment, FFindPayment, FRemovePayment: TzSqlQuery;
-		procedure OpenFile;
+		procedure TakeFile;
+		procedure CutTail;
 		procedure CheckLast;
 		procedure CheckNetwork;
 		procedure CountTxs(const _OnLog: TProc<string>);
@@ -169,6 +170,7 @@ const
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_SHORT_FILE = 'The file %s is damaged: it is shorter than the base says';
+	S_TAKEN = 'Another node is running with the folder %s. Every node needs a folder of its own';
 	S_NOT_THERE = 'The block %d is not where the base says. If its chain has been moved, put the new folder into the settings';
 	S_NO_BLOCK = 'There is no block %d, the last one is %d';
 	S_NO_OLD = 'A part of the blocks is in the chain of another node, and its folder is not in the settings';
@@ -319,6 +321,7 @@ begin
 	FMarks:=TStack<UInt32>.Create;
 	TDirectory.CreateDirectory(_Folder);
 	if _OldFolder<>'' then FOld:=TzChainFile.Create(_OldFolder);
+	TakeFile;
 	FBase:=TzSqlite.Create(TPath.Combine(_Folder, BASE_NAME));
 	FBase.Exec(SETTINGS);
 	FBase.Exec(SCHEMA);
@@ -336,7 +339,7 @@ begin
 	FBook:=TzStoreBook.Create(FBase);
 	FCount:=UInt32(FBase.Scalar('select max(height) from blocks', -1)+1);
 	if FCount>0 then FTxCount:=TxCountAt(FCount-1);
-	OpenFile;
+	CutTail;
 	CheckLast;
 	Hurry(False);
 	FCommitted:=GetTickCount64;
@@ -356,16 +359,29 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-// Хвост, о котором база не знает, остался от обрыва: отрезать
-procedure TzStore.OpenFile;
+// Раньше базы: пока файл держим мы, вторая программа с той же папкой дальше этого места не пройдёт и ничего не испортит
+procedure TzStore.TakeFile;
 var
 	name: string;
+	probe: THandle;
 begin
 	name:=TPath.Combine(FFolder, BLOCKS_NAME);
+	if TFile.Exists(name)
+	then
+		begin
+			probe:=FileOpen(name, fmOpenReadWrite or fmShareDenyWrite);
+			if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then raise Exception.CreateFmt(S_TAKEN, [FFolder]);
+			if probe<>INVALID_HANDLE_VALUE then FileClose(probe);
+		end;
 	if TFile.Exists(name) then FFile:=TFileStream.Create(name, fmOpenReadWrite or fmShareDenyWrite)
 	else FFile:=TFileStream.Create(name, fmCreate or fmShareDenyWrite);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Хвост, о котором база не знает, остался от обрыва: отрезать
+procedure TzStore.CutTail;
+begin
 	FEnd:=FBase.Scalar('select value from about where name=''end''');
-	if FFile.Size<FEnd then raise EzBroken.CreateFmt(S_SHORT_FILE, [name]);
+	if FFile.Size<FEnd then raise EzBroken.CreateFmt(S_SHORT_FILE, [TPath.Combine(FFolder, BLOCKS_NAME)]);
 	if FFile.Size>FEnd then FFile.Size:=FEnd;
 end;
 //----------------------------------------------------------------------------------------------------------------------

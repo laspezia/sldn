@@ -135,6 +135,9 @@ my @m=(
 ['store: счёт до отмены','soldo.store.pas','	if FCount>0 then FTxCount:=TxCountAt(FCount-1);','','last'],
 ['rpc: сколько угодно монет','soldo.rpc.pas',' and (UInt64(Length(amounts))*wanted<=MOST_COINS_AT_ONCE)',''],
 ['chain: точка, до которой не дошли','soldo.chain.pas','CheckpointBelow(FTail.Height-1)','CheckpointBelow(FTail.Height)'],
+['store: папку берут двое','soldo.store.pas','if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then','if False then'],
+['settings: опечатка в имени','sldn.settings.pas','if not isKnown then Result:=Result+','if False then Result:=Result+'],
+['settings: одно число','sldn.settings.pas',"place:='127.0.0.1:'+word_",'place:=word_'],
 );
 my ($from, $to) = ($ARGV[0] // '') =~ /^(\d+)-(\d+)$/ ? ($1, $2) : (0, $#m);
 my $project = '/z/DEV/SoldoD';
@@ -146,7 +149,7 @@ for my $i ($from .. $to) {
 	my ($name, $file, $was, $now, $which) = @{$m[$i]};
 	my $dir = "/t/SoldoD/mut/$i";
 	my $win = "T:\\SoldoD\\mut\\$i";
-	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
+	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
 
 	open(my $h, '<:raw', "$dir/$file") or die "$file: $!";
 	my $text = <$h>;

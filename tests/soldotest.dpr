@@ -77,6 +77,7 @@ uses
 	soldo.rpc in '..\soldo.rpc.pas',
 	sldn.miner in '..\sldn.miner.pas',
 	sldn.http in '..\sldn.http.pas',
+	sldn.settings in '..\sldn.settings.pas',
 	sldn.net in '..\sldn.net.pas',
 	soldolab in 'soldolab.pas',
 	soldotown in 'soldotown.pas';
@@ -5362,6 +5363,97 @@ begin
 	TDirectory.Delete(CrashFolder, True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Файл настроек. Ошибка в нём — это узел, который слушает не там или держит цепочку не там, и хозяин узнаёт об этом последним
+procedure TestSettings;
+var
+	name: string;
+	settings: TzSettings;
+	words: TArray<string>;
+	addresses: TArray<TzPeerAddress>;
+	plain: TEncoding;
+
+	procedure Open(const _Text: string; _Encoding: TEncoding = nil);
+	begin
+		settings.Free;
+		settings:=nil;
+		if _Encoding=nil then _Encoding:=TEncoding.ANSI;
+		TFile.WriteAllBytes(name, _Encoding.GetPreamble+_Encoding.GetBytes(_Text));
+		settings:=TzSettings.Create(name);
+	end;
+
+	function Fault(const _Section, _Name: string): string;
+	begin
+		Result:='';
+		try
+			settings.Addresses(_Section, _Name);
+		except
+			on e: Exception do Result:=e.Message;
+		end;
+	end;
+
+begin
+	TDirectory.CreateDirectory(LabFolder);
+	name:=TPath.Combine(LabFolder, 'settings\made.ini');
+	if TFile.Exists(name) then TFile.Delete(name);
+	settings:=nil;
+	try
+		// готовый файл ничего не меняет, пока его не тронули
+		settings:=TzSettings.Create(name);
+		Check(settings.IsNew and TFile.Exists(name) and (settings.Unknown=nil), 'a new file of settings');
+		Check((settings.Text('node', 'folder')='') and (settings.Addresses('net', 'listen')=nil) and not settings.Flag('net', 'testnet'), 'nothing is set in it');
+		// а раскомментированный целиком — читается и знаком программе весь
+		Open(TzSettings.Template.Replace(#10';', #10).Replace(#10' ', #10';'));
+		Check(not settings.IsNew and (settings.Unknown=nil), 'every name in it is known '+string.Join(', ', settings.Unknown));
+		Check((settings.Text('node', 'folder')='D:\Soldo\node1') and (settings.Text('chain', 'folder')='D:\Soldo\old') and settings.Flag('net', 'testnet') and (settings.Text('service', 'name')='sldn2'),
+			'and every one works');
+		addresses:=settings.Addresses('net', 'listen');
+		Check((Length(addresses)=1) and (addresses[0].ToString='127.0.0.1:33711'), 'a port alone is a port of this computer');
+		addresses:=settings.Addresses('net', 'friends');
+		Check((Length(addresses)=2) and (addresses[0].Port=33721) and (addresses[1].ToString='[::1]:33731'), 'two friends');
+
+		Open('[net]'#13#10'listen=33721;127.0.0.1:33722 , [::1]:33723'#13#10'lisen=5'#13#10'#only=1.2.3.4:5'#13#10'[ports]'#13#10'p2p=1'#13#10'[node]'#13#10'folder = "D:\my chain"');
+		Check(Length(settings.Addresses('net', 'listen'))=3, 'three places to listen at');
+		Check(string.Join(', ', settings.Unknown)='[net] lisen, [ports] p2p', 'names nobody knows: '+string.Join(', ', settings.Unknown));
+		Check(settings.Text('node', 'folder')='D:\my chain', 'a folder in quotes');
+		Open('[net]'#13#10'listen=0'#13#10'friends=65536'#13#10'only=here:port'#13#10'[rpc]'#13#10'listen=-1');
+		Check((Pos('[net] listen=, not 0', Fault('net', 'listen'))>0) and (Fault('net', 'friends')<>'') and (Fault('net', 'only')<>'') and (Fault('rpc', 'listen')<>''), 'these are not ports');
+		Check(Fault('net', 'listen').Contains(name), 'it is told which file is wrong');
+
+		Open('[node]'#13#10'folder=D:\Цепочка', TEncoding.UTF8);
+		Check(settings.Text('node', 'folder')='D:\Цепочка', 'UTF-8 with a mark');
+		plain:=TUTF8Encoding.Create(False);
+		try
+			Open('[node]'#13#10'folder=D:\Цепочка', plain);
+		finally
+			plain.Free;
+		end;
+		Check(settings.Text('node', 'folder')='D:\Цепочка', 'UTF-8 without it');
+		// в кодировке Windows русские буквы есть не на каждом компьютере
+		if TEncoding.ANSI.GetString(TEncoding.ANSI.GetBytes('Ц'))='Ц'
+		then
+			begin
+				Open('[node]'#13#10'folder=D:\Цепочка');
+				Check(settings.Text('node', 'folder')='D:\Цепочка', 'the encoding of Windows');
+			end;
+	finally
+		settings.Free;
+	end;
+
+	words:=['--config-file', 'a.ini', 'run'];
+	Check((TzSettings.TakeFileName(words)='a.ini') and (string.Join(' ', words)='run'), 'a file before the command');
+	words:=['service', 'install', '--Config-File=D:\b.ini'];
+	Check((TzSettings.TakeFileName(words)='D:\b.ini') and (string.Join(' ', words)='service install'), 'a file after it');
+	words:=['block', '5'];
+	Check((TzSettings.TakeFileName(words)='') and (Length(words)=2), 'no file');
+	words:=['run', '--config-file'];
+	try
+		TzSettings.TakeFileName(words);
+		Check(False, 'a file that is not named');
+	except
+		on Exception do Check(True, 'a file that is not named');
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 // Правила, которым нужны часы, и контрольные точки из файла
 procedure TestClockAndPoints;
 var
@@ -5372,7 +5464,7 @@ var
 	judge: TzJudge;
 	book: TzMemoryBook;
 	tail: TzTail;
-	faults, name: string;
+	faults, name, reason: string;
 	now_: UInt64;
 	i: Integer;
 	//------------------------------------------------------------------------------------------------------------------
@@ -5460,6 +5552,14 @@ begin
 	chain.Store.Free;
 	chain.Free;
 	chain:=TzChain.Create(TzStore.Create(TPath.Combine(LabFolder, 'points'), ''));
+	// второй узел с той же папкой не должен даже дотронуться до базы
+	reason:='';
+	try
+		TzStore.Create(TPath.Combine(LabFolder, 'points'), '').Free;
+	except
+		on e: Exception do reason:=e.Message;
+	end;
+	Check(reason.StartsWith('Another node is running'), 'two nodes with one folder: '+reason);
 	Check((chain.Tail.Height=5) and (chain.Tail.Hash=blocks[4].Hash), 'back to the last right checkpoint');
 	for i:=5 to 8 do Check(chain.Take(blocks[i].Block, blocks[i].Txs)=vdAdded, 'and on again');
 	Check((chain.Take(blocks[9].Block, blocks[9].Txs)=vdRefused) and chain.Reason.Contains('checkpoints'), 'but not over the checkpoint');
@@ -5794,6 +5894,7 @@ begin
 					TestDamage;
 					Writeln('Clocks and checkpoints');
 					TestClockAndPoints;
+					TestSettings;
 					TestPeers;
 				end;
 			Writeln('Branches as at the C++ node, a town of nodes, real sockets, and a node killed at any moment');

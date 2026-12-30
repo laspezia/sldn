@@ -13,14 +13,21 @@
 // УЧЁТНАЯ ЗАПИСЬ. Узел весь день слушает чужих, и если в нём найдётся дыра, получить через неё весь компьютер было бы слишком дорого. Поэтому служба работает не от имени
 // системы, а под своей записью NT SERVICE\sldn. Windows заводит её сама, войти под ней нельзя, а права у неё только на папку узла.
 //
+// НЕСКОЛЬКО УЗЛОВ на одном компьютере: у каждого свой файл настроек, а в нём своё имя службы, [service] name=. По имени и запись.
+//
+//	sldn --config-file D:\Soldo\node2.ini service install
+//
 // ЖУРНАЛ — в папке узла, log\ГОД-МЕСЯЦ-ДЕНЬ.txt.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.service;
 //----------------------------------------------------------------------------------------------------------------------
 interface
 //----------------------------------------------------------------------------------------------------------------------
+uses
+	sldn.settings;
+//----------------------------------------------------------------------------------------------------------------------
 // False — слова не об этом. _Code — код выхода программы
-function RunWithoutPrompt(const _Words: TArray<string>; out _Code: Integer): Boolean;
+function RunWithoutPrompt(_Settings: TzSettings; const _Words: TArray<string>; out _Code: Integer): Boolean;
 //----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
 implementation
@@ -37,8 +44,8 @@ uses
 	z.u.winsvc;
 //----------------------------------------------------------------------------------------------------------------------
 const
-	SERVICE_NAME = 'sldn';
-	ACCOUNT = 'NT SERVICE\sldn';
+	USUAL_NAME = 'sldn';
+	ACCOUNTS = 'NT SERVICE\';
 	LOG_MASK = 'log\%Y-%m-%d.txt';
 	START_MS = 10*60*1000;                 // базу прежнего вида один раз пересчитывают, а это минуты
 	STOP_MS = 2*60*1000;
@@ -55,13 +62,15 @@ resourcestring
 	S_BY_WINDOWS = 'It is Windows who starts it so. In a window: sldn run';
 	S_NEED_ADMIN = 'Run it as administrator';
 	S_NO_NODE = 'Write the folder of the node into the settings first: [node] folder=';
-	S_NO_RIGHTS = 'The service has no rights to the folder %s: %s';
+	S_NO_RIGHTS = 'The service has no rights to %s: %s';
 	S_STATE = 'Service %s: %s';
 	S_ERROR = '%s: %s';
 	S_LOG = 'Its log is in %s';
 //----------------------------------------------------------------------------------------------------------------------
 var
 	Stop: THandle;                         // пора заканчивать
+	Settings: TzSettings;                  // Windows зовёт ServiceMain сама и передать ему их не может
+	ServiceName: string;
 	Handle: SERVICE_STATUS_HANDLE;
 //----------------------------------------------------------------------------------------------------------------------
 // Работать, пока не попросят остановиться. _Ready — узел поднялся
@@ -71,7 +80,7 @@ var
 	log: TzFileLog;
 begin
 	log:=nil;
-	console:=TzNodeConsole.Create;
+	console:=TzNodeConsole.Create(Settings);
 	try
 		if console.NodeFolder='' then raise Exception.Create(S_NO_NODE);
 		TDirectory.CreateDirectory(TPath.Combine(console.NodeFolder, 'log'));
@@ -154,7 +163,7 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure ServiceMain(_Count: DWORD; _Words: Pointer); stdcall;
 begin
-	Handle:=RegisterServiceCtrlHandler(SERVICE_NAME, @OnControl);
+	Handle:=RegisterServiceCtrlHandler(PChar(ServiceName), @OnControl);
 	if Handle=0 then Exit;
 	Report(SERVICE_START_PENDING, START_MS, 0);
 	try
@@ -175,7 +184,7 @@ var
 	table: array[0..1] of SERVICE_TABLE_ENTRY;
 begin
 	FillChar(table, SizeOf(table), 0);
-	table[0].lpServiceName:=SERVICE_NAME;
+	table[0].lpServiceName:=PChar(ServiceName);
 	table[0].lpServiceProc:=@ServiceMain;
 	if StartServiceCtrlDispatcher(table[0]) then Exit(0);
 	if GetLastError=ERROR_NOT_BY_WINDOWS then Writeln(S_BY_WINDOWS);
@@ -201,33 +210,36 @@ var
 	code: DWORD;
 begin
 	manager:=OpenSCManager(nil, nil, SC_MANAGER_CONNECT);
-	if manager=0 then CheckCode(SERVICE_NAME, GetLastError);
-	service:=OpenService(manager, SERVICE_NAME, SERVICE_CHANGE_CONFIG);
+	if manager=0 then CheckCode(ServiceName, GetLastError);
+	service:=OpenService(manager, PChar(ServiceName), SERVICE_CHANGE_CONFIG);
 	code:=0;
-	if (service=0) or not ChangeServiceConfig(service, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, nil, nil, nil, nil, ACCOUNT, nil, nil) then code:=GetLastError;
+	if (service=0) or not ChangeServiceConfig(service, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, nil, nil, nil, nil, PChar(ACCOUNTS+ServiceName), nil, nil) then code:=GetLastError;
 	if service<>0 then CloseServiceHandle(service);
 	CloseServiceHandle(manager);
-	CheckCode(ACCOUNT, code);
+	CheckCode(ACCOUNTS+ServiceName, code);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure Allow(const _Folder, _Rights: string);
+// _Path — папка или файл; у папки права переходят и на всё внутри
+procedure Allow(const _Path, _Rights: string);
 var
-	text: string;
+	text, inside: string;
 	code: Cardinal;
 begin
-	if _Folder='' then Exit;
+	if _Path='' then Exit;
+	inside:='';
+	if TDirectory.Exists(_Path) then inside:='(OI)(CI)';
 	if (zExec(TPath.Combine(TPath.Combine(GetEnvironmentVariable('SystemRoot'), 'System32'), 'icacls.exe'),
-		Format('"%s" /grant "%s:(OI)(CI)%s" /Q', [ExcludeTrailingPathDelimiter(_Folder), ACCOUNT, _Rights]), '', 600000, text, code)<>xrDone) or (code<>0)
+		Format('"%s" /grant "%s:%s%s" /Q', [ExcludeTrailingPathDelimiter(_Path), ACCOUNTS+ServiceName, inside, _Rights]), '', 600000, text, code)<>xrDone) or (code<>0)
 	then
-		raise Exception.CreateFmt(S_NO_RIGHTS, [_Folder, text.Trim]);
+		raise Exception.CreateFmt(S_NO_RIGHTS, [_Path, text.Trim]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure Install;
 var
 	console: TzNodeConsole;
-	folder, old: string;
+	folder, old, title: string;
 begin
-	console:=TzNodeConsole.Create;
+	console:=TzNodeConsole.Create(Settings);
 	try
 		folder:=console.NodeFolder;
 		old:=console.OldFolder;
@@ -236,14 +248,16 @@ begin
 	end;
 	if folder='' then raise Exception.Create(S_NO_NODE);
 	TDirectory.CreateDirectory(folder);
-	CheckCode(SERVICE_NAME, SvcInstall(SERVICE_NAME, S_TITLE, S_TEXT, '"'+ParamStr(0)+'" service run'));
+	title:='';
+	if ServiceName<>USUAL_NAME then title:=', '+ServiceName;
+	CheckCode(ServiceName, SvcInstall(ServiceName, S_TITLE+title, S_TEXT, Format('"%s" %s "%s" service run', [ParamStr(0), Settings.OPTION, Settings.FileName])));
 	UseOwnAccount;
-	SvcSetFailureOnError(SERVICE_NAME, True);
+	SvcSetFailureOnError(ServiceName, True);
 	// запись появилась вместе со службой, и права ей даём только теперь
 	Allow(folder, 'M');
 	Allow(old, 'RX');
-	Allow(ExtractFilePath(ParamStr(0))+'INI', 'RX');
-	CheckCode(SERVICE_NAME, SvcStart(SERVICE_NAME, WAIT_MS));
+	Allow(Settings.FileName, 'R');
+	CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS));
 	Writeln(Format(S_LOG, [TPath.Combine(folder, 'log')]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -252,17 +266,20 @@ var
 	state: TzSvcState;
 	path: string;
 begin
-	CheckCode(SERVICE_NAME, SvcQuery(SERVICE_NAME, state, path));
-	Writeln(Format(S_STATE, [SERVICE_NAME, SvcStateText(state)]));
+	CheckCode(ServiceName, SvcQuery(ServiceName, state, path));
+	Writeln(Format(S_STATE, [ServiceName, SvcStateText(state)]));
 	Result:=Ord(state<>svcRunning);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-function RunWithoutPrompt(const _Words: TArray<string>; out _Code: Integer): Boolean;
+function RunWithoutPrompt(_Settings: TzSettings; const _Words: TArray<string>; out _Code: Integer): Boolean;
 var
 	what: string;
 begin
 	_Code:=0;
 	Result:=True;
+	Settings:=_Settings;
+	ServiceName:=Settings.Text(Settings.SERVICE, 'name');
+	if ServiceName='' then ServiceName:=USUAL_NAME;
 	if (Length(_Words)=1) and SameText(_Words[0], 'run')
 	then
 		begin
@@ -280,9 +297,9 @@ begin
 				Install;
 				_Code:=ShowState;
 			end
-		else if what='remove' then CheckCode(SERVICE_NAME, SvcUninstall(SERVICE_NAME, STOP_MS))
-		else if what='start' then CheckCode(SERVICE_NAME, SvcStart(SERVICE_NAME, WAIT_MS))
-		else if what='stop' then CheckCode(SERVICE_NAME, SvcStop(SERVICE_NAME, STOP_MS))
+		else if what='remove' then CheckCode(ServiceName, SvcUninstall(ServiceName, STOP_MS))
+		else if what='start' then CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS))
+		else if what='stop' then CheckCode(ServiceName, SvcStop(ServiceName, STOP_MS))
 		else if what='status' then _Code:=ShowState
 		else
 			begin
