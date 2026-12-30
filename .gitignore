@@ -1,0 +1,11 @@
+*.dcu
+*.res
+*.identcache
+*.local
+*.dsk
+*.dsv
+*.stat
+__history/
+__recovery/
+.claude/settings.local.json
+out/
