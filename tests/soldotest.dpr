@@ -66,6 +66,7 @@ uses
 	soldo.tail in '..\soldo.tail.pas',
 	soldo.judge in '..\soldo.judge.pas',
 	soldo.store in '..\soldo.store.pas',
+	soldo.tone in '..\soldo.tone.pas',
 	soldo.chain in '..\soldo.chain.pas',
 	soldo.rules in '..\soldo.rules.pas',
 	soldo.report in '..\soldo.report.pas',
@@ -78,6 +79,7 @@ uses
 	soldo.rpc in '..\soldo.rpc.pas',
 	sldn.miner in '..\sldn.miner.pas',
 	sldn.http in '..\sldn.http.pas',
+	sldn.screen in '..\sldn.screen.pas',
 	sldn.log in '..\sldn.log.pas',
 	sldn.names in '..\sldn.names.pas',
 	sldn.firewall in '..\sldn.firewall.pas',
@@ -4226,6 +4228,9 @@ begin
 		t.Town.Live(100);
 		Check(Pos('it is this node itself', d.Log)>0, 'a node knows itself');
 		Check(Pos('by another address', d.Log)>0, 'and a neighbour with two addresses');
+		Check((d.Node.Stage=sgReady) and (Pos('Up to date with the network', d.Log)>0), 'it tells when it has caught up');
+		t.Town.Live(900);
+		Check((Length(d.Log.Split(['it is this node itself']))=2) and (Length(d.Log.Split(['by another address']))=2), 'and calls neither of them again: '+IntToStr(Length(d.Log.Split(['by another address']))-1));
 		Check(t.IsAgreed(tip) and (c.Friends>=2), 'all the same it works');
 
 		// мёртвому адресу звонят всё реже
@@ -4244,6 +4249,7 @@ begin
 		d:=t.Town.Build(nil, setup);
 		t.Town.Live(600);
 		Check((d.Calls>=20) and (d.Calls<=60), Format('calls in ten minutes when there is nobody else: %d', [d.Calls]));
+		Check((d.Node.Stage=sgAlone) and (Length(d.Log.Split(['No other node answers']))=2), 'it says once that nobody answers');
 		// посевной узел: к нему — только когда больше не к кому
 		setup:=TzNodeSetup.Usual;
 		setup.Seeds:=[a.Address];
@@ -5840,6 +5846,31 @@ begin
 	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Тон едет внутри строки и не должен ни потеряться, ни попасть человеку на глаза
+procedure TestTone;
+var
+	line, topic, text, part, all: string;
+	tone: TzTone;
+	at: Integer;
+begin
+	line:=Told(tnWarning, 'peer', 'it is left'#9'so');
+	ReadTold(line, tone, topic, text);
+	Check((tone=tnWarning) and (topic='peer') and (text='it is left'#9'so'), 'a line has a tone and a topic');
+	ReadTold('just a line', tone, topic, text);
+	Check((tone=tnPlain) and (topic='') and (text='just a line'), 'a line without them');
+	ReadTold('', tone, topic, text);
+	Check((tone=tnPlain) and (topic='') and (text=''), 'an empty line');
+	line:='a'+Toned(tnGood, 'b')+'c'+Toned(tnError, '');
+	Check((Untoned(line)='abc') and (Untoned(#1'9x'#1)='x'#1), 'nothing is left of the tones: '+Untoned(line));
+	all:='';
+	at:=1;
+	tone:=tnPlain;
+	while NextToned(line, at, tone, part) do all:=all+part+IntToStr(Ord(tone))+' ';
+	Check(all='a0 b2 c0 ', 'pieces of one tone: '+all);
+	line:=ScreenTable('Head'#13#10'  name          value'#13#10'  Miner: whoever knows it'#13#10'    in  two'#13#10);
+	Check(line=Toned(tnStep, 'Head')+#13#10+Toned(tnLabel, '  name          ')+Toned(tnValue, 'value')+#13#10'  Miner: whoever knows it'#13#10'    in  two'#13#10, 'a table: '+line);
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TestLog;
 var
 	log: TzNodeLog;
@@ -5855,13 +5886,13 @@ begin
 	TFile.WriteAllText(TPath.Combine(folder, '2001-99-01.txt'), 'x');
 	log:=TzNodeLog.Create(folder, False, 30);
 	try
-		log.Write('first');
+		log.Write(Told(tnError, 'disk', 'first'));
 		log.Write('вторая');
 	finally
 		log.Free;
 	end;
 	Check(Length(TDirectory.GetFiles(folder))=33, 'thirty days, today and what is not ours');
-	Check((Length(TFile.ReadAllLines(TPath.Combine(folder, today)))=2) and TFile.ReadAllText(TPath.Combine(folder, today), TEncoding.UTF8).EndsWith('  вторая'#13#10), 'two lines');
+	Check((Length(TFile.ReadAllLines(TPath.Combine(folder, today)))=2) and TFile.ReadAllText(TPath.Combine(folder, today), TEncoding.UTF8).EndsWith('  вторая'#13#10) and TFile.ReadAllText(TPath.Combine(folder, today), TEncoding.UTF8).Contains('  ERROR  disk   first'#13#10), 'two lines, and trouble is easy to find');
 	TDirectory.Delete(folder, True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -6515,6 +6546,7 @@ begin
 					TestSettings;
 					TestConf;
 					TestLog;
+					TestTone;
 					TestPeers;
 				end;
 			Writeln('Branches as at the C++ node, a town of nodes, real sockets, and a node killed at any moment');

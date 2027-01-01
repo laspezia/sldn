@@ -35,6 +35,7 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	Winapi.Windows,
+	soldo.tone,
 	Winapi.ActiveX,
 	Winapi.ShellAPI,
 	System.Variants,
@@ -221,13 +222,13 @@ begin
 	try
 		try
 			shut:=StillShut(_Ports, forbidding);
-			if forbidding<>'' then _OnLog(Format(S_FORBIDDEN, [forbidding]))
+			if forbidding<>'' then _OnLog(Told(tnWarning, 'net', Format(S_FORBIDDEN, [forbidding])))
 			else if shut=nil then Exit
-			else if IsElevated and WriteRules(shut) or not IsElevated and IsElevationSilent and WriteByHelper(shut) then _OnLog(Format(S_OPENED, [Listed(shut)]))
-			else _OnLog(Format(S_SHUT, [Listed(shut)]));
+			else if IsElevated and WriteRules(shut) or not IsElevated and IsElevationSilent and WriteByHelper(shut) then _OnLog(Told(tnGood, 'net', Format(S_OPENED, [Listed(shut)])))
+			else _OnLog(Told(tnWarning, 'net', Format(S_SHUT, [Listed(shut)])));
 		except
 			// узел проживёт и без правила
-			on e: Exception do _OnLog(Format(S_TROUBLE, [Listed(shut), e.Message]));
+			on e: Exception do _OnLog(Told(tnWarning, 'net', Format(S_TROUBLE, [Listed(shut), e.Message])));
 		end;
 	finally
 		CoUninitialize;

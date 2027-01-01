@@ -164,6 +164,7 @@ implementation
 uses
 	Winapi.Windows,
 	System.IOUtils,
+	soldo.tone,
 	soldo.params;
 //----------------------------------------------------------------------------------------------------------------------
 const
@@ -433,7 +434,7 @@ var
 	sum: Int64;
 begin
 	if FBase.Scalar('select count(*) from pragma_table_info(''blocks'') where name=''txs''', 0)>0 then Exit;
-	if Assigned(_OnLog) then _OnLog('The base is of the previous version. The payments of each block are counted once, it may take several minutes');
+	if Assigned(_OnLog) then _OnLog(Told(tnStep, 'chain', 'The base is of the previous version. The payments of each block are counted once, it may take several minutes'));
 	// сортировать миллионы строк — на диске, а не в памяти
 	FBase.Exec('pragma temp_store=file; begin; alter table blocks add column txs integer not null default 0');
 	counts:=FBase.Prepare('select height, count(*) from payments group by height order by height');

@@ -40,6 +40,8 @@ uses
 	sldn.console,
 	sldn.firewall,
 	sldn.log,
+	sldn.screen,
+	soldo.tone,
 	z.u.exec,
 	z.u.winsvc;
 //----------------------------------------------------------------------------------------------------------------------
@@ -55,9 +57,8 @@ resourcestring
 	S_TITLE = 'Soldo node (Delphi)';
 	S_TEXT = 'Keeps the chain of the Soldo coin and talks to other nodes';
 	S_USAGE = 'sldn service install | remove | start | stop | status';
-	S_STARTED = 'The node starts';
 	S_STOPPED = 'The node has stopped';
-	S_FAILED = 'ERROR %s: %s';
+	S_FAILED = '%s: %s';
 	S_BY_WINDOWS = 'It is Windows who starts it so. In a window: sldn run';
 	S_NEED_ADMIN = 'Run it as administrator';
 	S_NO_NODE = 'Write the folder of the node into the settings first: [node] folder=';
@@ -86,7 +87,6 @@ begin
 		if console.NodeFolder='' then raise Exception.Create(S_NO_NODE);
 		// у службы окна нет, и писать в него — ошибка
 		log:=console.NewLog(_IsEcho);
-		log.Write(S_STARTED);
 		try
 			console.OnLine:=
 				procedure(_Line: string)
@@ -105,13 +105,13 @@ begin
 		except
 			on e: Exception do
 				begin
-					log.Write(Format(S_FAILED, [e.ClassName, e.Message]));
+					log.Write(Told(tnError, 'node', Format(S_FAILED, [e.ClassName, e.Message])));
 					raise;
 				end;
 		end;
 	finally
 		console.Free;
-		if log<>nil then log.Write(S_STOPPED);
+		if log<>nil then log.Write(Told(tnStep, 'node', S_STOPPED));
 		log.Free;
 	end;
 end;
@@ -297,7 +297,7 @@ begin
 	OpenGates(gates,
 		procedure(_Line: string)
 		begin
-			Writeln(_Line);
+			Writeln(Untoned(ScreenLine('', _Line)));
 		end);
 	CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS));
 	Writeln(Format(S_LOG, [TPath.Combine(folder, 'log')]));

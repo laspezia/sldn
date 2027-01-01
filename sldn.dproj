@@ -150,6 +150,7 @@
         <DCCReference Include="soldo.report.pas"/>
         <DCCReference Include="soldo.walk.pas"/>
         <DCCReference Include="soldo.store.pas"/>
+        <DCCReference Include="soldo.tone.pas"/>
         <DCCReference Include="soldo.chain.pas"/>
         <DCCReference Include="soldo.show.pas"/>
         <DCCReference Include="sldn.service.pas"/>
@@ -169,6 +170,8 @@
         <DCCReference Include="soldo.sync.pas"/>
         <DCCReference Include="soldo.node.pas"/>
         <DCCReference Include="sldn.net.pas"/>
+        <DCCReference Include="sldn.version.pas"/>
+        <DCCReference Include="sldn.screen.pas"/>
         <DCCReference Include="sldn.log.pas"/>
         <DCCReference Include="sldn.names.pas"/>
         <DCCReference Include="sldn.conf.pas"/>

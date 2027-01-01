@@ -31,6 +31,7 @@ interface
 uses
 	System.SysUtils,
 	System.Generics.Collections,
+	soldo.tone,
 	soldo.hash,
 	soldo.tx,
 	soldo.block,
@@ -52,6 +53,7 @@ type
 		MAX_ASKED = 1000;                  // честный узел просит 256
 		ADVICE_PAUSE = 600;
 		ADVICE_OLD_PAUSE = 3600;
+		FAR = 10;                          // отстать на столько — уже этап, а не обычное дело
 		PROGRESS_PAUSE = 30;               // секунды между словами о том, сколько осталось
 		MAX_ANSWER = 90*1000*1000;         // посылку больше сотни мегабайт сосед не примет
 	private type
@@ -80,7 +82,7 @@ type
 		FAdvisedOld: UInt64;               //	и про старую программу
 		FTold: UInt64;                     // когда последний раз говорили, сколько осталось, секунды
 		FToldAt: UInt32;                   //	и сколько блоков тогда было
-		procedure Log(const _Text: string);
+		procedure Log(_Tone: TzTone; const _Topic, _Text: string);
 		function SparseChain: TArray<TzHash>;
 		class function ReadBlock(const _Bytes: TzBlockBytes; out _Block: TzBlock; out _Txs: TArray<TzTx>): Boolean; static;
 		procedure AskChain;
@@ -122,6 +124,7 @@ type
 		function IsAdopting: Boolean;
 		// Цепочка ещё растёт рывком: своей или чужой новости к ней не приложить
 		function IsBusy: Boolean;
+		function IsFarBehind: Boolean;
 		// Ждём ли мы ответа от того, кого догоняем
 		function IsWaiting: Boolean;
 	end;
@@ -131,6 +134,7 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	soldo.params,
+	soldo.money,
 	soldo.bytes,
 	soldo.chainfile;
 //----------------------------------------------------------------------------------------------------------------------
@@ -154,9 +158,9 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzSync.Log(const _Text: string);
+procedure TzSync.Log(_Tone: TzTone; const _Topic, _Text: string);
 begin
-	if Assigned(FOnLog) then FOnLog(_Text);
+	if Assigned(FOnLog) then FOnLog(Told(_Tone, _Topic, _Text));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzSync.IsAdopting: Boolean;
@@ -167,6 +171,11 @@ end;
 function TzSync.IsBusy: Boolean;
 begin
 	Result:=IsAdopting or (FLeader<>nil);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzSync.IsFarBehind: Boolean;
+begin
+	Result:=(FLeader<>nil) and (FLeader.Tip.Count>UInt64(FChain.Tail.Height)+FAR);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzSync.Tip: TzTip;
@@ -237,6 +246,7 @@ procedure TzSync.Look;
 var
 	n: TzNeighbour;
 	ahead: TArray<TzNeighbour>;
+	tone: TzTone;
 begin
 	if IsAdopting
 	then
@@ -260,7 +270,10 @@ begin
 	FTold:=FChain.Clock();
 	FToldAt:=FStartedFrom;
 	if FLeader.Tip.Count>UInt64(FChain.Tail.Height)+FAR_BEHIND then FChain.Store.Hurry(True);
-	Log(Format('%s has blocks we do not know: %u there, %u here', [FLeader.ToString, FLeader.Tip.Count, FChain.Tail.Height]));
+	// блок-другой — обычное дело: кто-то нашёл его раньше, чем рассказали нам
+	tone:=tnQuiet;
+	if IsFarBehind then tone:=tnStep;
+	Log(tone, 'sync', Format('%s has blocks we do not know: %s there, %s here', [FLeader.ToString, NumberToStr(FLeader.Tip.Count), NumberToStr(FChain.Tail.Height)]));
 	AskChain;
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -277,7 +290,7 @@ begin
 	all:=FLeader.Tip.Count;
 	if all<height then all:=height;
 	// На чужой ветке блоков не прибавляется, пока она не придёт вся: высоту сравнивать не с чем
-	Log(Format('%u of %u blocks, %d%%, %d a second', [height, all, UInt64(height)*100 div all, (Int64(height)-FToldAt) div Int64(time-FTold)]));
+	Log(tnPlain, 'sync', Format('%s of %s blocks, %d%%, %d a second', [NumberToStr(height), NumberToStr(all), UInt64(height)*100 div all, (Int64(height)-FToldAt) div Int64(time-FTold)]));
 	FTold:=time;
 	FToldAt:=height;
 end;
@@ -350,6 +363,7 @@ end;
 procedure TzSync.AskMore;
 var
 	leader: TzNeighbour;
+	tone: TzTone;
 	ask: TzAskBlocks;
 	hash: TzHash;
 begin
@@ -374,7 +388,8 @@ begin
 	else
 		begin
 			leader:=FLeader;
-			Log(Format('Caught up with %s, %u blocks here', [leader.ToString, FChain.Tail.Height]));
+			if FChain.Tail.Height>FStartedFrom+FAR then tone:=tnPlain else tone:=tnQuiet;
+			Log(tone, 'sync', Format('Caught up with %s, %s blocks here', [leader.ToString, NumberToStr(FChain.Tail.Height)]));
 			StopChase;
 			if Assigned(OnCaughtUp) then OnCaughtUp(leader);
 		end;
@@ -484,7 +499,7 @@ begin
 			then
 				begin
 					FAdvisedOld:=FChain.Clock();
-					Log(Format('%s is an old program: it goes on by the rules before the block %u. Its blocks and those of others like it are not taken. This node is all right, '
+					Log(tnWarning, 'peer', Format('%s is an old program: it goes on by the rules before the block %u. Its blocks and those of others like it are not taken. This node is all right, '
 						+'that one has to be renewed', [_From.ToString, ForkHeight]));
 				end;
 			FPart(_From, 'it goes by the rules before the fork', paOldRules);
@@ -497,7 +512,7 @@ begin
 			then
 				begin
 					FAdvised:=FChain.Clock();
-					Log(Format('%s is on another branch of the chain (%u blocks there, %u here), and the rules do not let us go over to it. If the others are there too, it is '
+					Log(tnWarning, 'peer', Format('%s is on another branch of the chain (%u blocks there, %u here), and the rules do not let us go over to it. If the others are there too, it is '
 						+'this node that has gone astray: take off its last blocks with "rollback", and it will get the common chain', [_From.ToString, _From.Tip.Count, FChain.Tail.Height]));
 				end;
 			FPart(_From, FChain.Reason, paOtherBranch);
@@ -544,6 +559,8 @@ begin
 	case FChain.Take(block, txs) of
 		vdAdded, vdSwitched:
 			begin
+				if txs=nil then Log(tnPlain, 'block', Format('%s from %s', [NumberToStr(FChain.Tail.Height-1), _From.ToString]))
+				else Log(tnPlain, 'block', Format('%s from %s, payments: %d', [NumberToStr(FChain.Tail.Height-1), _From.ToString, Length(txs)]));
 				Inc(new.Hop);
 				Relay(new, _From);
 			end;

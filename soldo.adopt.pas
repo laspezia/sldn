@@ -15,6 +15,7 @@ interface
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.SysUtils,
+	soldo.tone,
 	soldo.chain;
 //----------------------------------------------------------------------------------------------------------------------
 type
@@ -26,7 +27,7 @@ type
 		FOnLog: TProc<string>;
 		FStarted, FTold: UInt64;           // секунды
 		FTaken, FToldAt: UInt32;
-		procedure Log(const _Text: string);
+		procedure Log(_Tone: TzTone; const _Text: string);
 		procedure Finish(const _Why: string);
 	public
 		constructor Create(_Chain: TzChain; const _OnLog: TProc<string>);
@@ -44,6 +45,7 @@ uses
 	System.Classes,
 	System.Math,
 	soldo.hash,
+	soldo.money,
 	soldo.tx,
 	soldo.chainfile;
 //----------------------------------------------------------------------------------------------------------------------
@@ -58,7 +60,7 @@ begin
 	FTold:=FStarted;
 	source:=FChain.Store.Old;
 	source.Seek(FChain.Store.OldEnd);
-	if source.Position<source.Limit then Log(Format('The blocks are taken from %s first. It is done once and can be interrupted', [source.Folder]));
+	if source.Position<source.Limit then Log(tnStep, Format('The blocks are taken from %s first. It is done once and can be interrupted', [source.Folder]));
 	FChain.Store.Hurry(True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -68,16 +70,16 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzAdoption.Log(const _Text: string);
+procedure TzAdoption.Log(_Tone: TzTone; const _Text: string);
 begin
-	if Assigned(FOnLog) then FOnLog(_Text);
+	if Assigned(FOnLog) then FOnLog(Told(_Tone, 'chain', _Text));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzAdoption.Finish(const _Why: string);
 begin
 	FChain.Store.EndOld;
-	if _Why<>'' then Log(Format('The file in %s goes on with something else: %s', [FChain.Store.Old.Folder, _Why]));
-	if (FTaken>0) or (_Why<>'') then Log(Format('%u blocks have been taken in %d s, the rest comes from other nodes', [FTaken, FChain.Clock()-FStarted]));
+	if _Why<>'' then Log(tnWarning, Format('The file in %s goes on with something else: %s', [FChain.Store.Old.Folder, _Why]));
+	if (FTaken>0) or (_Why<>'') then Log(tnGood, Format('%s blocks have been taken in %d s, the rest comes from other nodes', [NumberToStr(FTaken), FChain.Clock()-FStarted]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzAdoption.Step: Boolean;
@@ -131,7 +133,7 @@ begin
 	time:=FChain.Clock();
 	if time<FTold then FTold:=time;            // часы перевели назад
 	if time<FTold+PROGRESS_PAUSE then Exit;
-	Log(Format('%u blocks, %d%% of what is there, %d a second', [FChain.Tail.Height, FChain.Store.Old.Position*100 div FChain.Store.Old.Limit, (FTaken-FToldAt) div (time-FTold)]));
+	Log(tnPlain, Format('%s blocks, %d%% of what is there, %d a second', [NumberToStr(FChain.Tail.Height), FChain.Store.Old.Position*100 div FChain.Store.Old.Limit, (FTaken-FToldAt) div (time-FTold)]));
 	FTold:=time;
 	FToldAt:=FTaken;
 end;

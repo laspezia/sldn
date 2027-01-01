@@ -26,6 +26,7 @@ interface
 uses
 	System.SysUtils,
 	System.Generics.Collections,
+	soldo.tone,
 	soldo.hash,
 	soldo.tx,
 	soldo.block,
@@ -74,7 +75,7 @@ type
 		FClock: TFunc<UInt64>;
 		FOnTaken, FOnReturned: TProc<TArray<TzTx>>;
 		procedure Tell(const _Whom: TProc<TArray<TzTx>>; const _Txs: TArray<TzTx>);
-		procedure Log(const _Text: string);
+		procedure Log(_Tone: TzTone; const _Text: string);
 		procedure Refuse(const _Text: string);
 		function Arrange(const _Block: TzBlock; const _Txs: TArray<TzTx>): TArray<TzTx>;
 		procedure Append(const _Block: TzBlock; const _Txs: TArray<TzTx>);
@@ -162,9 +163,9 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzChain.Log(const _Text: string);
+procedure TzChain.Log(_Tone: TzTone; const _Text: string);
 begin
-	if Assigned(FOnLog) then FOnLog(_Text);
+	if Assigned(FOnLog) then FOnLog(Told(_Tone, 'chain', _Text));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzChain.Refuse(const _Text: string);
@@ -409,7 +410,7 @@ begin
 	if not isCheckpoint and (fresh.Work<=FTail.Work)
 	then
 		begin
-			Log(Format('A block of a branch, height %u of %u, work %u against %u', [fresh.Height, FTail.Height-1, fresh.Work, FTail.Work]));
+			Log(tnQuiet, Format('A block of a branch, height %u of %u, work %u against %u', [fresh.Height, FTail.Height-1, fresh.Work, FTail.Work]));
 			Tell(FOnReturned, _Txs);
 			Exit(vdBranch);
 		end;
@@ -484,7 +485,7 @@ var
 	hashes: TArray<TzHash>;
 begin
 	split:=_Branch[0].Height;
-	Log(Format('Another branch from the height %u has more work, going over to it: %d blocks for ours %d', [split, Length(_Branch), FTail.Height-split]));
+	Log(tnWarning, Format('Another branch from the height %u has more work, going over to it: %d blocks for ours %d', [split, Length(_Branch), FTail.Height-split]));
 	CheckPaymentsKept(_Branch);
 
 	hashes:=nil;
@@ -510,7 +511,7 @@ begin
 				FStore.Return;
 				// негодный блок и всё, что на нём стоит
 				for k:=i to High(hashes) do FBranches.Remove(hashes[k]);
-				Log('The branch is refused: '+e.Message);
+				Log(tnWarning, 'The branch is refused: '+e.Message);
 				raise;
 			end;
 	end;
@@ -574,7 +575,7 @@ begin
 	FStore.Commit;
 	FTail:=FStore.LoadTail(FStore.Count);
 	Tell(FOnReturned, returned);
-	Log(Format('%u blocks have been taken off, the last one is %u', [Result, _Height]));
+	Log(tnWarning, Format('%u blocks have been taken off, the last one is %u', [Result, _Height]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Точка могла появиться позже блока. Не сошлось — нас увели на чужую ветку, и сама она никуда не денется: блоки лежат глубже любого предела. Вернуться к
@@ -591,7 +592,7 @@ begin
 			if FStore.BlockHash(point.Height)<>point.Hash
 			then
 				begin
-					Log(Format('The block %u is not the one from the checkpoints, going back to %u', [point.Height, good]));
+					Log(tnWarning, Format('The block %u is not the one from the checkpoints, going back to %u', [point.Height, good]));
 					RollBack(good);
 					Exit;
 				end;

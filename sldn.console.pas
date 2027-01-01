@@ -27,7 +27,9 @@ uses
 	sldn.firewall,
 	sldn.http,
 	sldn.log,
-	sldn.net;
+	sldn.net,
+	sldn.screen,
+	sldn.version;
 //----------------------------------------------------------------------------------------------------------------------
 type
 	TzNodeConsole = class
@@ -60,6 +62,9 @@ type
 		FScreen: TCriticalSection;     // в окно пишет кто-то один
 		FIsAsking: Boolean;            // на экране приглашение, ждём команды
 		FLog: TzNodeLog;               // nil — узел не включали или журнал ведёт тот, кто нас завёл
+		FEarly: TArray<string>;        // сказанное раньше, чем открылся журнал: он в папке узла, а её ещё нужно занять
+		FIsStarting: Boolean;
+		FStarted: TDateTime;
 		procedure ChooseNetwork;
 		function IsTest: Boolean;
 		function IsTheirFolder(const _Folder: string): Boolean;
@@ -72,7 +77,11 @@ type
 		procedure ShowTx(const _Words: TArray<string>);
 		procedure ShowFound(const _Words: TArray<string>);
 		procedure ShowCoin(const _Words: TArray<string>);
+		procedure Row(const _Name, _Value: string);
 		procedure ShowStatus;
+		procedure ShowStat(const _Words: TArray<string>);
+		procedure ShowConnects;
+		function StageToText: string;
 		procedure ShowPeers;
 		procedure ShowPool;
 		procedure StartMining;
@@ -133,9 +142,11 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	Winapi.Windows,
+	soldo.tone,
 	System.Classes,
 	System.IOUtils,
 	System.Diagnostics,
+	System.DateUtils,
 	soldo.hash,
 	soldo.tx,
 	soldo.params,
@@ -225,7 +236,39 @@ resourcestring
 	S_USAGE_MINE = 'mine <address> [threads], mine off';
 	S_NOT_ADDRESS = 'It is not an address of Soldo: %s';
 	S_MINE_STARTED = 'Mining for %s, %d threads';
-	S_HELLO = 'sldn, a Soldo node written in Delphi. It keeps the chain, checks it and talks to other nodes';
+	S_HELLO = 'a node of Soldo written in Delphi';
+	S_STARTS = '%s, starts';
+	S_STATE = 'state';
+	S_OFF = 'the network is off, "net" turns it on';
+	S_MEETING = 'looking for other nodes';
+	S_ADOPTING = 'taking the blocks of sldd, %d%%';
+	S_CATCHING = 'catching up, %d%%, %s blocks are left';
+	S_READY = 'up to date with the network';
+	S_ALONE = 'no other node answers';
+	S_VERSION = 'version';
+	S_WORKS_FOR = 'works for';
+	S_HASHRATE = 'hashrate';
+	S_HASHRATE_LINE = '%s KH/s = %s H/s in the whole network';
+	S_NEIGHBOURS_LINE = '%d: %d we have called, %d have come';
+	S_FORK = 'fork';
+	S_FORK_LINE = 'at the block %s, %s blocks are left, about %d days';
+	S_FORK_PAST = 'at the block %s, the new rules work';
+	S_OWN = 'found here';
+	S_HEIGHT = 'height';
+	S_TIME = 'time';
+	S_DIFFICULTY = 'difficulty';
+	S_COINS = 'all coins';
+	S_USAGE_STAT = 'stat, or stat <height>, or stat <hash>';
+	S_CONNECTS_HEAD = '  way  alive           height  state                node              address';
+	S_CONNECTS_LINE = '  %s  %-9s  %10s  %-19s  %-16s  %s';
+	S_IN = 'in ';
+	S_OUT = 'out';
+	S_SAME = 'the same chain';
+	S_AHEAD = 'ahead by %s';
+	S_BEHIND = 'behind by %s';
+	S_GIVES = 'gives us blocks';
+	S_STRANGER = 'not introduced yet';
+	S_OTHER_TIP = 'another last block';
 	S_HOW = 'Type a command at any time: help lists them, exit stops the node';
 	S_HOW_OFFLINE = 'Type a command: help lists them, net starts the node';
 	S_TIP = 'The chain: %s blocks, the last one is of %s';
@@ -242,6 +285,7 @@ const
 	PORTION = 2048;                    // блоков за одно чтение
 	PROGRESS_SECONDS = 15;
 	PROMPT = '> ';
+	HELP_WIDTH = 22;
 	LIST_COUNT = 20;
 	LOG_DAYS = 30;                     // сколько дней хранить журнал, если в настройках не сказано
 	CHECKPOINTS_NAME = 'checkpoints.txt';
@@ -250,35 +294,46 @@ const
 	OPTION_FROM = 'from=';
 //----------------------------------------------------------------------------------------------------------------------
 	HELP =
-		'  info                  the chain as a whole'#13#10+
-		'  block <height>        one block; the height alone does the same'#13#10+
-		'  next, prev, last      the neighbours of the block and the end of the chain'#13#10+
-		'  tx <number>           a payment of the shown block, 0 is the one of the miner'#13#10+
+		'The node'#13#10+
+		'  stat                  what it is busy with, the chain, the network and mining; status is the same'#13#10+
+		'  connects              the neighbours: who has come and who has been called, how many blocks they have'#13#10+
+		'  peers                 the same and all the nodes we know of'#13#10+
+		'  pool                  the payments that wait for a block'#13#10+
+		'  mine <address> [n]    mine for this address in n threads; start_mining is the same'#13#10+
+		'  mine off              stop it; stop_mining is the same'#13#10+
+		'  net, net off          turn the network on and off'#13#10+
+		'  rollback <count>      take the last blocks off; the neighbours send them again'#13#10+
+		'  adopt [to]            take the blocks of sldd without any network; a new node does it by itself'#13#10+
+		'  version               what program it is'#13#10+
+		'  exit                  stop the node'#13#10+
+		''#13#10+
+		'The chain'#13#10+
+		'  last                  the last block'#13#10+
+		'  <height>              a block; block <height> is the same'#13#10+
+		'  next, prev            the neighbours of that block'#13#10+
+		'  tx <number>           a payment of that block, 0 is the one of the miner'#13#10+
 		'  tx <height> <number>  a payment of another block'#13#10+
 		'  list <from> [count]   a line for each block'#13#10+
-		'  checkpoints           compare the blocks with the checkpoints, takes a second'#13#10+
-		'  checkpoints write     put them and newer ones of this chain into a file for other nodes'#13#10+
-		'  rules [to]            check every block from the first one, takes about ten minutes'#13#10+
-		'  rules [to] rings=N    the same with the signature of every N-th ring; rings=1 is all of them and many hours'#13#10+
-		'  rules [to] rings=N works=N from=H   and the work of every N-th block, both from the height H on'#13#10+
-		'  work <step> [from] [to]   only the work, and only of every so many blocks: no need to begin with the first'#13#10+
-		''#13#10+
-		'  These need a folder of this node in the settings, [node] folder='#13#10+
-		'  adopt [to]            take the blocks that sldd keeps in [chain] folder=, without any network; a new node does it by itself'#13#10+
-		'  status                the chain of this node'#13#10+
-		'  rollback <count>      take the last blocks off; adopt brings them back'#13#10+
 		'  find <hash>           a block or a payment'#13#10+
 		'  coin <sum> <number>   in what block a coin was made'#13#10+
-		'  net, net off          talk to other nodes and stop it; [net] listen=, friends=, only=, testnet='#13#10+
-		'  peers                 the neighbours and the nodes we know of'#13#10+
-		'  pool                  the payments that wait for a block'#13#10+
-		'  mine <address> [threads], mine off'#13#10+
+		'  stat <height>         the network as it was at that block; a hash will do too'#13#10+
+		'  info                  the chain as a whole'#13#10+
 		''#13#10+
-		'  As arguments of the program: nothing starts the node with this prompt, sldn offline only the prompt'#13#10+
-		'  sldn run is the node without a prompt, sldn service install makes it a Windows service'#13#10+
-		'  sldn --config-file <file> ...   other settings: so one computer keeps several nodes'#13#10+
-		'  If the node works already, as a service too, sldn <command> asks it: [rpc] listen= must be there'#13#10+
-		'  help, exit';
+		'Checks'#13#10+
+		'  checkpoints           compare the blocks with the checkpoints, takes a second'#13#10+
+		'  checkpoints write     put them and newer ones into a file for other nodes'#13#10+
+		'  rules [to]            check every block from the first one, takes about ten minutes'#13#10+
+		'  rules [to] rings=N    the same with every N-th ring signature; rings=1 is all of them and many hours'#13#10+
+		'  rules works=N from=H  the same with the work of every N-th block, from the height H on'#13#10+
+		'  work <N> [from] [to]  only the work of every N-th block'#13#10+
+		''#13#10+
+		'As arguments of the program'#13#10+
+		'  sldn                  the node with this prompt'#13#10+
+		'  sldn offline          only the prompt, without the network'#13#10+
+		'  sldn run              the node without a prompt'#13#10+
+		'  sldn service install  the node as a Windows service'#13#10+
+		'  sldn <command>        ask the node that works already, as a service too: [rpc] listen= must be there'#13#10+
+		'  --config-file <file>  other settings, together with any of these: so one computer keeps several nodes';
 //----------------------------------------------------------------------------------------------------------------------
 var
 	Closing: TRTLCriticalSection;      // узел закрывает кто-то один, см. шапку. Живёт до самого конца: поток Windows может ждать её и тогда, когда главный уже выходит
@@ -326,6 +381,8 @@ begin
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.PrintLine(_Line: string);
+var
+	time: string;
 begin
 	if Assigned(FOnLine)
 	then
@@ -337,12 +394,14 @@ begin
 	then
 		begin
 			FLog.Write(_Line);
-			_Line:=FormatDateTime('hh:nn:ss', Now)+'  '+_Line;
-		end;
+			time:=FormatDateTime('hh:nn:ss', Now);
+		end
+	else if FIsStarting then FEarly:=FEarly+[_Line];
+	if FIsStarting then time:=FormatDateTime('hh:nn:ss', Now);
 	FScreen.Enter;
 	try
-		if FIsAsking then Write(#13);
-		Writeln('  ', _Line);
+		if FIsAsking then ScreenClearLine;
+		ScreenWrite(ScreenLine(time, _Line)+#13#10);
 		if FIsAsking then Write(PROMPT);
 		Flush(Output);
 	finally
@@ -361,8 +420,7 @@ begin
 		end;
 	FScreen.Enter;
 	try
-		Write(_Text);
-		Flush(Output);
+		ScreenWrite(_Text);
 	finally
 		FScreen.Leave;
 	end;
@@ -453,7 +511,7 @@ begin
 		raise Exception.CreateFmt(S_NO_BLOCK, [NumberToStr(Chain.Count-1)]);
 	FView:=TzBlockView.Load(Chain, UInt32(_Height));
 	FHasView:=True;
-	Say(ShowBlock(FView, FWork));
+	Say(ScreenTable(ShowBlock(FView, FWork)));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowList(const _Words: TArray<string>);
@@ -467,7 +525,7 @@ begin
 	if Length(_Words)>2 then count:=Number(_Words[2]);
 	if first+count>Chain.Count then count:=Int64(Chain.Count)-first;
 	if count<=0 then raise Exception.CreateFmt(S_NO_BLOCK, [NumberToStr(Chain.Count-1)]);
-	SayLine(ShowListHead);
+	SayLine(Toned(tnStep, ShowListHead));
 	for height:=first to first+UInt32(count)-1 do SayLine(ShowListLine(TzBlockView.Load(Chain, height)));
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -484,7 +542,7 @@ begin
 	else
 		raise Exception.Create(S_USAGE_TX);
 	end;
-	Say(ShowTransaction(FView, Integer(Number(_Words[High(_Words)]))));
+	Say(ScreenTable(ShowTransaction(FView, Integer(Number(_Words[High(_Words)])))));
 	// Номера монет кольца мало что говорят. Своя база знает, откуда каждая
 	if FStore<>nil then Say(ShowRings(FView, Integer(Number(_Words[High(_Words)])), FStore.Book));
 end;
@@ -662,17 +720,158 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 // СВОЯ ЦЕПОЧКА
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzNodeConsole.ShowStatus;
+// Строка таблицы — того же вида, что у soldo.show
+procedure TzNodeConsole.Row(const _Name, _Value: string);
 begin
-	Say(ShowChain(FNode.Store));
-	SayLine('  '+S_BRANCHES.PadRight(14)+IntToStr(FNode.BranchCount));
+	Say(ScreenTable('  '+_Name.PadRight(14)+_Value+#13#10));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function SpanToText(_Seconds: Int64): string;
+begin
+	if _Seconds>=86400 then Result:=Format('%d d %d h', [_Seconds div 86400, _Seconds div 3600 mod 24])
+	else if _Seconds>=3600 then Result:=Format('%d h %d min', [_Seconds div 3600, _Seconds div 60 mod 60])
+	else if _Seconds>=60 then Result:=Format('%d min %d s', [_Seconds div 60, _Seconds mod 60])
+	else Result:=Format('%d s', [_Seconds]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Сложность — сколько попыток в среднем стоит блок, а блок выходит раз в BlockSeconds
+function HashrateToText(const _View: TzBlockView): string;
+var
+	speed: UInt64;
+begin
+	speed:=_View.Difficulty div BlockSeconds(_View.Stored.Height);
+	Result:=Format(S_HASHRATE_LINE, [FormatFloat('0.00', speed/1000, TFormatSettings.Invariant), NumberToStr(speed)]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNodeConsole.StageToText: string;
+var
+	here, there: UInt64;
+begin
+	if FNet=nil then Exit(Toned(tnWarning, S_OFF));
+	here:=FNode.Tail.Height;
+	there:=FNet.Node.Sync.CountInNetwork;
+	if there<here then there:=here;
+	case FNet.Node.Stage of
+		sgMeeting: Result:=Toned(tnWarning, S_MEETING);
+		sgAdopting: Result:=Toned(tnWarning, Format(S_ADOPTING, [FStore.Old.Position*100 div FStore.Old.Limit]));
+		sgCatchingUp: Result:=Toned(tnWarning, Format(S_CATCHING, [here*100 div there, NumberToStr(there-here)]));
+		sgReady: Result:=Toned(tnGood, S_READY);
+	else
+		Result:=Toned(tnError, S_ALONE);
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Без слов — всё об узле сейчас; с высотой или хешем — какой была сеть на этом блоке
+procedure TzNodeConsole.ShowStat(const _Words: TArray<string>);
+var
+	height: UInt32;
+	hash: TzHash;
+	view: TzBlockView;
+begin
+	Node;
+	if Length(_Words)=1
+	then
+		begin
+			ShowStatus;
+			Exit;
+		end;
+	if Length(_Words)>2 then raise Exception.Create(S_USAGE_STAT);
+	if Length(_Words[1])=64
+	then
+		begin
+			if not TzHash.TryFromHex(_Words[1], hash) or not FNode.Store.FindBlock(hash, height) then raise Exception.Create(S_NOT_FOUND);
+		end
+	else height:=Number(_Words[1]);
+	if height>=FNode.Store.Count then raise Exception.CreateFmt(S_NO_BLOCK, [NumberToStr(FNode.Store.Count-1)]);
+	view:=TzBlockView.Load(FNode.Store, height);
+	Row(S_HEIGHT, NumberToStr(height));
+	Row(S_TIME, TimeToText(view.Stored.Block.Time));
+	Row(S_DIFFICULTY, NumberToStr(view.Difficulty));
+	Row(S_HASHRATE, HashrateToText(view));
+	Row(S_COINS, MoneyToStr(view.Stored.Generated)+' SLD');
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Кто сейчас на проводе. Адрес — последним: длина у него бывает от девяти знаков до сорока семи
+procedure TzNodeConsole.ShowConnects;
+var
+	n: TzNeighbour;
+	way, state: string;
+	tone: TzTone;
+	here: UInt64;
+begin
+	if FNet=nil then raise Exception.Create(S_NET_OFF);
+	SayLine(Toned(tnStep, S_CONNECTS_HEAD));
+	here:=FNode.Tail.Height;
+	for n in FNet.Node.Neighbours do
+		begin
+			// позвонили проверить адрес и сейчас простимся
+			if n.IsGone or (n.Aim<>aimTalk) then Continue;
+			if n.IsGuest then way:=S_IN else way:=S_OUT;
+			if not n.IsIntroduced
+			then
+				begin
+					state:=S_STRANGER;
+					tone:=tnQuiet;
+				end
+			else if n=FNet.Node.Sync.Leader
+			then
+				begin
+					state:=S_GIVES;
+					tone:=tnWarning;
+				end
+			else if n.Tip.Top=FNode.Tail.Hash
+			then
+				begin
+					state:=S_SAME;
+					tone:=tnGood;
+				end
+			else
+				begin
+					if n.Tip.Count>here then state:=Format(S_AHEAD, [NumberToStr(n.Tip.Count-here)])
+					else if n.Tip.Count<here then state:=Format(S_BEHIND, [NumberToStr(here-n.Tip.Count)])
+					else state:=S_OTHER_TIP;
+					tone:=tnPlain;
+				end;
+			SayLine(Toned(tone, Format(S_CONNECTS_LINE, [way, SpanToText((GetTickCount64-n.Opened) div 1000), NumberToStr(n.Tip.Count), state, IntToHex(n.Id, 16), n.Address.ToString])));
+		end;
+	if FNet.Node.Neighbours.Count=0 then SayLine(Toned(tnWarning, S_NOBODY));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzNodeConsole.ShowStatus;
+var
+	text: string;
+	last: TzBlockView;
+	n: TzNeighbour;
+	guests: Integer;
+begin
+	Row(S_STATE, StageToText);
+	text:=ShowChain(FNode.Store);
+	last:=TzBlockView.Load(FNode.Store, FNode.Store.Count-1);
+	Say(ScreenTable(text));
+	Row(S_HASHRATE, HashrateToText(last));
+	if not IsTest
+	then
+		if last.Stored.Height<ForkHeight
+		then
+			Row(S_FORK, Format(S_FORK_LINE, [NumberToStr(ForkHeight), NumberToStr(ForkHeight-last.Stored.Height), (UInt64(ForkHeight)-last.Stored.Height)*BlockSeconds(last.Stored.Height) div 86400]))
+		else Row(S_FORK, Format(S_FORK_PAST, [NumberToStr(ForkHeight)]));
+	Row(S_BRANCHES, IntToStr(FNode.BranchCount));
 	if FNet=nil then Exit;
-	SayLine('  '+S_NEIGHBOURS.PadRight(14)+IntToStr(FNet.Node.FriendCount));
-	SayLine('  '+S_IN_NETWORK.PadRight(14)+NumberToStr(FNet.Node.Sync.CountInNetwork));
-	SayLine('  '+S_WAITING.PadRight(14)+IntToStr(FNet.Node.Pool.Count));
-	if FNet.Miner=nil then Exit;
-	if FNet.Miner.IsPaused then SayLine('  '+S_MINING.PadRight(14)+Format(S_MINING_PAUSED, [FNet.Miner.ThreadCount]))
-	else SayLine('  '+S_MINING.PadRight(14)+Format(S_MINING_LINE, [FNet.Miner.ThreadCount, FormatFloat('0.0', FNet.Miner.Speed, TFormatSettings.Invariant)]));
+	guests:=0;
+	for n in FNet.Node.Neighbours do
+		if n.IsIntroduced and not n.IsGone and n.IsGuest then Inc(guests);
+	Row(S_NEIGHBOURS, Format(S_NEIGHBOURS_LINE, [FNet.Node.FriendCount, FNet.Node.FriendCount-guests, guests]));
+	Row(S_IN_NETWORK, NumberToStr(FNet.Node.Sync.CountInNetwork));
+	Row(S_WAITING, IntToStr(FNet.Node.Pool.Count));
+	if FNet.Miner<>nil
+	then
+		begin
+			if FNet.Miner.IsPaused then Row(S_MINING, Format(S_MINING_PAUSED, [FNet.Miner.ThreadCount]))
+			else Row(S_MINING, Format(S_MINING_LINE, [FNet.Miner.ThreadCount, FormatFloat('0.0', FNet.Miner.Speed, TFormatSettings.Invariant)]));
+		end;
+	if (FNet.Miner<>nil) or (FNet.Node.OwnBlocks>0) then Row(S_OWN, IntToStr(FNet.Node.OwnBlocks));
+	Row(S_WORKS_FOR, SpanToText(SecondsBetween(Now, FStarted)));
+	Row(S_VERSION, Title);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // СЕТЬ
@@ -698,7 +897,7 @@ end;
 // Дверь — первой: за ней могут ждать ответа узла. Потом сеть: её поток держит цепочку
 procedure TzNodeConsole.CloseNet;
 begin
-	if FNet<>nil then PrintLine(S_STOPPING);
+	if FNet<>nil then PrintLine(Told(tnStep, 'node', S_STOPPING));
 	FreeAndNil(FHttp);
 	FreeAndNil(FRpc);
 	FreeAndNil(FHost);
@@ -712,13 +911,13 @@ procedure TzNodeConsole.PrintSettings;
 var
 	name: string;
 begin
-	if FSettings.Conf<>'' then PrintLine(Format(S_SETTINGS_TAKEN, [FSettings.FileName, FSettings.Conf]))
-	else if FSettings.IsNew then PrintLine(Format(S_SETTINGS_MADE, [FSettings.FileName]))
-	else PrintLine(Format(S_SETTINGS, [FSettings.FileName]));
-	if FSettings.Left<>nil then PrintLine(Format(S_SETTINGS_LEFT, [string.Join(', ', FSettings.Left)]));
-	for name in FSettings.Unknown do PrintLine(Format(S_UNKNOWN_SETTING, [name]));
+	if FSettings.Conf<>'' then PrintLine(Told(tnStep, 'node', Format(S_SETTINGS_TAKEN, [FSettings.FileName, FSettings.Conf])))
+	else if FSettings.IsNew then PrintLine(Told(tnWarning, 'node', Format(S_SETTINGS_MADE, [FSettings.FileName])))
+	else PrintLine(Told(tnPlain, 'node', Format(S_SETTINGS, [FSettings.FileName])));
+	if FSettings.Left<>nil then PrintLine(Told(tnWarning, 'node', Format(S_SETTINGS_LEFT, [string.Join(', ', FSettings.Left)])));
+	for name in FSettings.Unknown do PrintLine(Told(tnWarning, 'node', Format(S_UNKNOWN_SETTING, [name])));
 	name:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
-	if IsTheirFolder(name) then PrintLine(Format(S_THEIR_FOLDER, [name, NodeFolder]));
+	if IsTheirFolder(name) then PrintLine(Told(tnPlain, 'chain', Format(S_THEIR_FOLDER, [name, NodeFolder])));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.NewLog(_IsEcho: Boolean): TzNodeLog;
@@ -730,8 +929,8 @@ end;
 procedure TzNodeConsole.ShowTip;
 begin
 	// один только первый блок, он записан в самой программе
-	if FNode.Tail.Height<=1 then PrintLine(Format(S_EMPTY, [FStore.Folder]))
-	else PrintLine(Format(S_TIP, [NumberToStr(FNode.Tail.Height), TimeToText(TzBlockView.Load(FStore, FStore.Count-1).Stored.Block.Time)]));
+	if FNode.Tail.Height<=1 then PrintLine(Told(tnStep, 'chain', Format(S_EMPTY, [FStore.Folder])))
+	else PrintLine(Told(tnGood, 'chain', Format(S_TIP, [NumberToStr(FNode.Tail.Height), TimeToText(TzBlockView.Load(FStore, FStore.Count-1).Stored.Block.Time)])));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Одно число — порт для всех. Пробной сети чужие ни к чему, пока их не назвали
@@ -775,6 +974,7 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.OpenNet;
 var
+	started, line: string;
 	setup: TzNodeSetup;
 	listen_: TArray<TzPeerAddress>;
 	names: TArray<TArray<string>>;
@@ -782,9 +982,22 @@ var
 	port: Integer;
 	address: TzPeerAddress;
 begin
-	PrintSettings;
-	Node;                                      // открыть
-	if (FLog=nil) and not Assigned(FOnLine) then FLog:=NewLog(False);
+	FStarted:=Now;
+	started:=Told(tnStep, 'node', Format(S_STARTS, [Title]));
+	FEarly:=nil;
+	if Assigned(FOnLine) then PrintLine(started)
+	else if FLog<>nil then FLog.Write(started)
+	else FEarly:=[started];                    // в окне это уже в первой строке
+	FIsStarting:=True;
+	try
+		PrintSettings;
+		Node;                                  // открыть
+		if (FLog=nil) and not Assigned(FOnLine) then FLog:=NewLog(False);
+	finally
+		FIsStarting:=False;
+	end;
+	for line in FEarly do FLog.Write(line);
+	FEarly:=nil;
 	ShowTip;
 	setup:=TzNodeSetup.Usual;
 	listen_:=ListenAt;
@@ -801,9 +1014,9 @@ begin
 	if (outside<>'') and (not TryStrToInt(outside, port) or (port<1) or (port>65535)) then raise Exception.CreateFmt(S_WRONG_PORT, [FSettings.FileName, FSettings.NET, outside]);
 	if outside<>'' then setup.Port:=port;
 	if FSettings.Flag(FSettings.NET, 'hide') then setup.Port:=0;
-	if IsTest then PrintLine(S_NET_TEST);
-	for address in listen_ do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
-	if listen_=nil then PrintLine(S_NET_DEAF);
+	if IsTest then PrintLine(Told(tnWarning, 'net', S_NET_TEST));
+	for address in listen_ do PrintLine(Told(tnGood, 'net', Format(S_NET_LISTENS, [address.ToString])));
+	if listen_=nil then PrintLine(Told(tnWarning, 'net', S_NET_DEAF));
 	// раньше, чем откроется первый сокет: иначе Windows успеет показать своё окно
 	OpenGates(Gates, PrintLine);
 	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine, names);
@@ -815,7 +1028,7 @@ begin
 			except
 				on e: Exception do FTrouble:=e.Message;
 			end;
-			PrintLine(FTrouble);
+			PrintLine(Told(tnError, 'node', FTrouble));
 			StopSoon(3);
 		end;
 	OpenDoor;
@@ -853,7 +1066,7 @@ begin
 				end);
 			Result:=reply;
 		end);
-	for address in setup.Listen do PrintLine(Format(S_RPC_LISTENS, [address.ToString]));
+	for address in setup.Listen do PrintLine(Told(tnGood, 'wallet', Format(S_RPC_LISTENS, [address.ToString])));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.THost.StartMining(const _Address: TzAddress; _Threads: Integer): Boolean;
@@ -929,7 +1142,7 @@ begin
 	if Length(_Words)>2 then threads:=Number(_Words[2]);
 	if (Length(_Words)>3) or (threads=0) or (threads>256) then raise Exception.Create(S_USAGE_MINE);
 	FNet.StartMining(address, Integer(threads));
-	PrintLine(Format(S_MINE_STARTED, [address.ToString, threads]));
+	PrintLine(Told(tnGood, 'mine', Format(S_MINE_STARTED, [address.ToString, threads])));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.ShowPool;
@@ -1052,7 +1265,7 @@ var
 begin
 	Result:=True;
 	command:=LowerCase(_Words[0]);
-	if command='info' then Say(ShowChain(Chain))
+	if command='info' then Say(ScreenTable(ShowChain(Chain)))
 	else if command='block'
 	then
 		begin
@@ -1071,12 +1284,12 @@ begin
 	else if command='rules' then Result:=CheckRules(_Words)
 	else if command='work' then Result:=CheckWork(_Words)
 	else if command='adopt' then Adopt(_Words)
-	else if command='status'
-	then
-		begin
-			Node;                                  // открыть
-			ShowStatus;
-		end
+	else if (command='stat') or (command='status') then ShowStat(_Words)
+	else if command='connects' then ShowConnects
+	else if command='version' then SayLine(Title)
+	// как это называется у sldd
+	else if command='start_mining' then SwitchMining(['mine']+Copy(_Words, 1))
+	else if command='stop_mining' then SwitchMining(['mine', 'off'])
 	else if command='rollback' then TakeBack(_Words)
 	else if command='find' then ShowFound(_Words)
 	else if command='coin' then ShowCoin(_Words)
@@ -1084,7 +1297,7 @@ begin
 	else if command='peers' then ShowPeers
 	else if command='pool' then ShowPool
 	else if command='mine' then SwitchMining(_Words)
-	else if (command='help') or (command='?') then SayLine(HELP)
+	else if (command='help') or (command='?') then Say(ScreenTable(HELP+#13#10, HELP_WIDTH, tnPlain))
 	else raise Exception.CreateFmt(S_UNKNOWN, [command]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -1094,7 +1307,7 @@ end;
 // при этом читает и меняет по-прежнему он один. Долгих проверок так не просят: пока узел занят ответом, он ни с кем больше не говорит.
 function TzNodeConsole.IsForRunning(const _Words: TArray<string>): Boolean;
 const
-	GOOD: array[0..15] of string = ('info', 'block', 'last', 'next', 'prev', 'tx', 'list', 'find', 'coin', 'status', 'peers', 'pool', 'mine', 'rollback', 'checkpoints', 'help');
+	GOOD: array[0..20] of string = ('stat', 'connects', 'version', 'start_mining', 'stop_mining', 'info', 'block', 'last', 'next', 'prev', 'tx', 'list', 'find', 'coin', 'status', 'peers', 'pool', 'mine', 'rollback', 'checkpoints', 'help');
 var
 	word_: string;
 	height: Int64;
@@ -1124,7 +1337,7 @@ begin
 		except
 			on e: Exception do
 				begin
-					Console.SayLine(e.Message);
+					Console.SayLine(Toned(tnError, e.Message));
 					Result:=2;
 				end;
 		end;
@@ -1195,7 +1408,7 @@ begin
 		on e: EzTaken do Result:=AskRunning(_Words, e.Message);
 		on e: Exception do
 			begin
-				SayLine(e.Message);
+				SayLine(Toned(tnError, e.Message));
 				Result:=2;
 			end;
 	end;
@@ -1229,12 +1442,12 @@ begin
 	except
 		on e: EzTaken do
 			begin
-				PrintLine(e.Message);
-				if FSettings.Addresses(FSettings.RPC, KEY_LISTEN)=nil then PrintLine(Format(S_NO_DOOR, [FSettings.FileName])) else PrintLine(S_COMMANDS_THERE);
+				PrintLine(Told(tnWarning, 'node', e.Message));
+				if FSettings.Addresses(FSettings.RPC, KEY_LISTEN)=nil then PrintLine(Told(tnWarning, 'node', Format(S_NO_DOOR, [FSettings.FileName]))) else PrintLine(Told(tnStep, 'node', S_COMMANDS_THERE));
 			end;
 		on e: Exception do
 			begin
-				PrintLine(e.Message);
+				PrintLine(Told(tnError, 'node', e.Message));
 				CloseNet;                      // сеть могла включиться наполовину: узлы есть, а двери для кошельков нет
 			end;
 	end;
@@ -1248,8 +1461,8 @@ var
 begin
 	Shown:=Self;
 	SetConsoleCtrlHandler(@OnCtrl, True);
-	SayLine(S_HELLO);
-	if _IsWithNet or IsNetOn then SayLine(S_HOW) else SayLine(S_HOW_OFFLINE);
+	SayLine(Toned(tnStep, Title+', '+S_HELLO));
+	if _IsWithNet or IsNetOn then SayLine(Toned(tnQuiet, S_HOW)) else SayLine(Toned(tnQuiet, S_HOW_OFFLINE));
 	SayLine;
 	if _IsWithNet then StartNode
 	else if not IsNetOn then PrintSettings;

@@ -126,6 +126,7 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.IOUtils,
+	soldo.tone,
 	soldo.params,
 	soldo.template,
 	z.net.endpoint;
@@ -286,7 +287,7 @@ begin
 				begin
 					// слушаем всюду, а IPv6 на этой машине выключен: хватит и IPv4
 					if address.IsV4 or not address.IsNone or (FListeners=nil) then raise Exception.CreateFmt(S_NO_LISTEN, [error]);
-					if Assigned(FOnLog) then FOnLog(Format(S_NO_LISTEN, [error]));
+					if Assigned(FOnLog) then FOnLog(Told(tnError, 'net', Format(S_NO_LISTEN, [error])));
 					Continue;
 				end;
 			FListeners:=FListeners+sockets;
@@ -323,7 +324,7 @@ begin
 				FNode.Pool.Save(TPath.Combine(FFolder, POOL_NAME));
 			except
 				on e: Exception do
-					if Assigned(FOnLog) then FOnLog('ERROR '+e.ClassName+': '+e.Message);
+					if Assigned(FOnLog) then FOnLog(Told(tnError, 'node', e.ClassName+': '+e.Message));
 			end;
 		end;
 	FNode.Free;
@@ -409,7 +410,7 @@ begin
 		except
 			// Ошибка не чужих данных (их ловит узел), а наша. Узел жив, но молчать о ней нельзя
 			on e: Exception do
-				if Assigned(FOnLog) then FOnLog('ERROR '+e.ClassName+': '+e.Message);
+				if Assigned(FOnLog) then FOnLog(Told(tnError, 'node', e.ClassName+': '+e.Message));
 		end;
 	until FStop and (FWires.Count=0) and (FThreads.Live=1);
 	while NextEvent(what) do what();

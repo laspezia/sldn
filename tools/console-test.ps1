@@ -24,6 +24,7 @@ public static class Screen {
 	[DllImport("kernel32", SetLastError = true)] static extern bool WriteConsoleInputW(IntPtr h, Input[] input, int count, out int done);
 	[DllImport("kernel32")] static extern bool GetConsoleScreenBufferInfo(IntPtr h, out Info info);
 	[DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool ReadConsoleOutputCharacterW(IntPtr h, StringBuilder text, int count, int at, out int done);
+	[DllImport("kernel32")] static extern bool ReadConsoleOutputAttribute(IntPtr h, [Out] short[] colours, int count, int at, out int done);
 	[DllImport("kernel32")] static extern IntPtr GetConsoleWindow();
 	[DllImport("user32")] static extern bool PostMessageW(IntPtr w, int m, IntPtr a, IntPtr b);
 	[DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
@@ -55,6 +56,17 @@ public static class Screen {
 	public static void Break() { GenerateConsoleCtrlEvent(0, 0); }
 	// закрытие касается всех, кто в окне, поэтому сначала выйти самим
 	public static void Close() { IntPtr window = GetConsoleWindow(); Leave(); PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero); }
+	// цвет первой буквы этих слов: 7 — обычный, 8 — серый, 10 — зелёный, 12 — красный, 14 — жёлтый, 15 — белый. Берётся последнее место, где они есть
+	public static int Colour(string what) {
+		Info info; if (!GetConsoleScreenBufferInfo(output, out info)) return -1;
+		StringBuilder text = new StringBuilder(info.w + 1); short[] one = new short[1]; int done;
+		for (int y = info.cy; y >= 0; --y) {
+			text.Length = 0; ReadConsoleOutputCharacterW(output, text, info.w, y << 16, out done);
+			int x = text.ToString().IndexOf(what);
+			if (x >= 0 && ReadConsoleOutputAttribute(output, one, 1, y << 16 | x, out done)) return one[0] & 15;
+		}
+		return -1;
+	}
 	// всё, что на экране, строками
 	public static string Read() {
 		Info info; if (!GetConsoleScreenBufferInfo(output, out info)) return "";
@@ -105,16 +117,22 @@ try {
 
 	Start-Node 'n1'
 	Test-That (Wait-For 'is empty yet') 'without words the node starts: it tells of its chain'
+	Test-That ([Screen]::Read() -match '^sldn \d+\.\d+\.\d+, built 20\d\d-') 'the first line tells what program it is'
 	Test-That ((Wait-For "Listening on 127\.0\.0\.1:$($Port + 10)") -and (Wait-For "Wallets are answered on 127\.0\.0\.1:$($Port + 11)")) 'the network is on, wallets are answered'
 	[Screen]::Type("mine $Miner 1`r")
 	Test-That ((Wait-For 'A new block of our own, 4' 60) -and (Wait-For '(?m)^>\s*\z')) 'it mines, and what it tells does not wipe the prompt away'
+	Test-That ([Screen]::Colour('A new block of our own') -eq 10 -and [Screen]::Colour('Listening on') -eq 10 -and [Screen]::Colour('It is the test') -eq 14 -and [Screen]::Colour('Settings:') -eq 7) 'what is done is green, what has to be looked at is yellow'
 	[Screen]::Type("mine off`r"); [Screen]::Type("status`r")
 	Test-That (Wait-For 'payments wait\s+0') 'it answers commands meanwhile'
+	[Screen]::Type("connects`r")
+	Test-That (Wait-For 'way  alive') 'connects shows the neighbours'
+	[Screen]::Type("nonsense`r")
+	Test-That ((Wait-For 'Unknown command') -and [Screen]::Colour('Unknown command') -eq 12) 'a mistake is red'
 	# вторая копия с теми же настройками: окно одно, поэтому у неё вместо клавиатуры — строка
 	$second = "status`r`nexit`r`n" | & $Sldn --config-file "$Dir\n1.ini" | Out-String
 	Test-That ($second -match 'Another node is running' -and $second -match 'go to that node' -and $second -match 'payments wait') 'the second copy tells that the node works already, and its commands go there'
 	[Screen]::Type("exit`r")
-	Test-That ((Test-Gone) -and $script:p.ExitCode -eq 0 -and (Get-Log 'node1') -match 'A new block of our own, 4[\s\S]*The node stops') 'exit stops it, and the journal has it all'
+	Test-That ((Test-Gone) -and $script:p.ExitCode -eq 0 -and (Get-Log 'node1') -match 'sldn \d+\.\d+\.\d+, built [\s\S]*Settings:[\s\S]*ok     block  A new block of our own, 4[\s\S]*The node stops') 'exit stops it, and the journal has it all'
 
 	Start-Node 'n1'
 	Test-That (Wait-For 'The chain: \d+ blocks, the last one is of 20') 'the next start goes on with the chain'

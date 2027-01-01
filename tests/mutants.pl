@@ -165,6 +165,11 @@ my @m=(
 ['node: без посевных','soldo.node.pas','if (FriendCount=0) and (FCalls.Count=0) then CallAll(FSetup.Seeds);',''],
 ['node: имён ещё нет — всем подряд','soldo.node.pas','if FSetup.IsOnly or (FSetup.Only<>nil)','if FSetup.Only<>nil'],
 ['names: адреса не дошли','sldn.net.pas','FNode.Learn(FGiven.Friends+FFound[0],','FNode.Learn(FGiven.Friends,'],
+['tone: тема пропала','soldo.tone.pas','_Topic:=Copy(_Text, 1, at-1);',''],
+['tone: пометка на глазах','soldo.tone.pas','while NextToned(_Text, at, tone, part) do Result:=Result+part;','Result:=_Text;'],
+['node: звонит себе снова и снова','soldo.node.pas','Remember(_From.Address, FId);',''],
+['node: звонит соседу по всем именам','soldo.node.pas','Remember(_From.Address, n.Id);',''],
+['node: одинок и молчит','soldo.node.pas','if Now_-FMet>=PATIENCE then stage:=sgAlone','if False then stage:=sgAlone'],
 ['log: старое не убирается','sldn.log.pas','(day<Date-FDays)','(day<Date-10*FDays)'],
 ['checkpoints: слишком свежая','soldo.checkpoints.pas','while height+DEPTH<_Count do','while height+DEPTH<=_Count do'],
 );
@@ -178,7 +183,7 @@ for my $i ($from .. $to) {
 	my ($name, $file, $was, $now, $which) = @{$m[$i]};
 	my $dir = "/t/SoldoD/mut/$i";
 	my $win = "T:\\SoldoD\\mut\\$i";
-	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.conf.pas $project/sldn.firewall.pas $project/sldn.names.pas $project/sldn.log.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
+	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.conf.pas $project/sldn.firewall.pas $project/sldn.names.pas $project/sldn.log.pas $project/sldn.screen.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
 
 	open(my $h, '<:raw', "$dir/$file") or die "$file: $!";
 	my $text = <$h>;

@@ -23,6 +23,11 @@
 // ПЛАТЕЖИ. Новый платёж, если он годен (soldo.pool), уходит всем соседям, кроме приславшего, — так же, как новый блок. Познакомившись или догнав соседа, спрашиваем, что у него
 // в очереди: называем хеши своих, а он присылает недостающие. Пока сами отстаём, платежей не берём: монет, которые они тратят, мы можем ещё не знать.
 //
+// ЭТАПЫ. Ищет соседей, берёт блоки у sldd, догоняет, вровень со всеми, остался один — в каждый миг узел занят чем-то одним, и сменилось оно — говорит об этом (TzStage).
+//
+// ДРУГОЕ ИМЯ. У соседа бывает несколько адресов, и среди друзей хозяин может назвать их все, а заодно и свой собственный. Узнав по номеру, кто за адресом, узел его запоминает и не звонит туда
+// снова и снова, пока с этим соседом уже говорит.
+//
 // ПРОЩАНИЕ. Молчит двенадцать минут, не представился за полминуты, прислал негодное. За негодное с его адресом десять минут не говорим.
 // Старую программу, которая после перехода идёт по прежним правилам, помним не по адресу, а по номеру: на той же машине часто стоит и новая.
 //----------------------------------------------------------------------------------------------------------------------
@@ -33,6 +38,7 @@ interface
 uses
 	System.SysUtils,
 	System.Generics.Collections,
+	soldo.tone,
 	soldo.params,
 	soldo.hash,
 	soldo.tx,
@@ -69,6 +75,14 @@ type
 		class function Usual: TzNodeSetup; static;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
+	TzStage = (
+		sgMeeting,                         // ищет, с кем говорить
+		sgAdopting,                        // берёт блоки у sldd
+		sgCatchingUp,                      // отстал и догоняет
+		sgReady,                           // вровень с соседями
+		sgAlone                            // никто не отвечает
+	);
+//----------------------------------------------------------------------------------------------------------------------
 	TzNode = class
 	private const
 		SECOND = 1000;
@@ -86,6 +100,7 @@ type
 		REMEMBERED = 1000;                 // обид и неудач
 		LEFT_AT_ONCE = 60*SECOND;          // ушёл раньше — значит, что-то ему в нас не подошло
 		PAUSE_CLEAN = 60*SECOND;           // раз в столько очередь платежей чистится
+		PATIENCE = 20*SECOND;              // сколько без соседей — ещё не беда: одни ушли, другие сейчас придут
 		WRONG_TXS = 100;                   // его очередь может отличаться от нашей, но не настолько
 		POOL_HASHES = 100000;
 		CODE_OK = 1;
@@ -114,8 +129,15 @@ type
 		FFailures: TDictionary<TzPeerAddress, TFailure>;
 		FBans: TDictionary<TzPeerAddress, UInt64>;           // до какой минуты
 		FOldOnes: TDictionary<UInt64, UInt64>;               // старые программы, по номеру узла: до какой минуты не говорить
+		FNames: TDictionary<TzPeerAddress, UInt64>;          // чей это адрес, по номеру узла
+		FStage: TzStage;
+		FIsStageTold: Boolean;
+		FOwnBlocks: Integer;
+		FMet: UInt64;                      // когда последний раз был хоть один сосед; сначала — когда начали
 		FCompared: UInt64;
-		procedure Log(const _Text: string);
+		procedure Log(_Tone: TzTone; const _Topic, _Text: string);
+		procedure Remember(const _Address: TzPeerAddress; _Id: UInt64);
+		procedure LookAtStage;
 		function Now_: UInt64;
 		function Card: TzCard;
 		procedure Part(_Neighbour: TzNeighbour; const _Reason: string; _Parting: TzParting);
@@ -162,6 +184,9 @@ type
 		// Соседей нет, и показать блок некому. В пробной сети — никогда
 		function IsAlone: Boolean;
 		property HasCaughtUp: Boolean read FHasCaughtUp;
+		property Stage: TzStage read FStage;
+		// Сколько блоков нашли мы сами, с самого запуска
+		property OwnBlocks: Integer read FOwnBlocks;
 		property Pool: TzPool read FPool;
 		property Setup: TzNodeSetup read FSetup;
 		property Id: UInt64 read FId;
@@ -182,6 +207,7 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.Math,
+	soldo.money,
 	soldo.bytes,
 	soldo.checkpoints,
 	soldo.parcel;
@@ -225,12 +251,15 @@ begin
 	FFailures:=TDictionary<TzPeerAddress, TFailure>.Create;
 	FBans:=TDictionary<TzPeerAddress, UInt64>.Create;
 	FOldOnes:=TDictionary<UInt64, UInt64>.Create;
+	FNames:=TDictionary<TzPeerAddress, UInt64>.Create;
+	FMet:=Now_;
 	FCompared:=Now_;
 	FCleaned:=FCompared;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzNode.Destroy;
 begin
+	FNames.Free;
 	FOldOnes.Free;
 	FBans.Free;
 	FFailures.Free;
@@ -244,9 +273,9 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzNode.Log(const _Text: string);
+procedure TzNode.Log(_Tone: TzTone; const _Topic, _Text: string);
 begin
-	if Assigned(FOnLog) then FOnLog(_Text);
+	if Assigned(FOnLog) then FOnLog(Told(_Tone, _Topic, _Text));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNode.Now_: UInt64;
@@ -280,7 +309,7 @@ begin
 	if reason<>''
 	then
 		begin
-			Log(_Address.ToString+' is not let in: '+reason);
+			Log(tnQuiet, 'peer', _Address.ToString+' is not let in: '+reason);
 			Exit(nil);
 		end;
 	Result:=TzNeighbour.Create(_Wire, _Address, _IsGuest, _Aim);
@@ -336,7 +365,7 @@ begin
 			if not _Neighbour.IsGuest and (_Neighbour.Aim=aimTalk) and (not _Neighbour.IsIntroduced or (Now_-_Neighbour.Opened<LEFT_AT_ONCE))
 			then
 				Fail(_Neighbour.Address, 1);
-			if _Neighbour.IsIntroduced then Log(_Neighbour.ToString+' has left');
+			if _Neighbour.IsIntroduced and (_Neighbour.Id<>FId) then Log(tnQuiet, 'peer', _Neighbour.ToString+' has left');
 			_Neighbour.IsGone:=True;
 			FSync.Forget(_Neighbour);
 		end;
@@ -371,6 +400,7 @@ begin
 	Dial;
 	FSync.Look;
 	if FSetup.IsLoneForbidden and not FSync.IsAdopting then CheckLoneliness;
+	LookAtStage;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNode.Work: Boolean;
@@ -461,7 +491,8 @@ begin
 	answer.Tip:=FSync.Tip;
 	answer.Peers:=FBook.Tell(_From.Address, PEERS_TOLD);
 	_From.Answer(MSG_HELLO, answer.Write, CODE_OK);
-	Log(Format('%s, %u blocks', [_From.ToString, hello.Tip.Count]));
+	// сам к себе пришёл: сейчас он это поймёт и уйдёт
+	if _From.Id<>FId then Log(tnPlain, 'peer', Format('%s, %s blocks', [_From.ToString, NumberToStr(hello.Tip.Count)]));
 	PingBack(_From.Address, hello.Card);
 	MeetTip(_From, hello.Tip);
 	Settle(_From);
@@ -486,6 +517,7 @@ begin
 	then
 		begin
 			FBook.Forget(_From.Address);
+			Remember(_From.Address, FId);
 			Part(_From, 'it is this node itself', paQuiet);
 			Exit;
 		end;
@@ -501,6 +533,7 @@ begin
 		if (n<>_From) and not n.IsGuest and not n.IsGone and n.IsIntroduced and (n.Id=hello.Card.Id)
 		then
 			begin
+				Remember(_From.Address, n.Id);
 				Part(_From, 'we have it already by another address', paQuiet);
 				Exit;
 			end;
@@ -511,7 +544,7 @@ begin
 	peer.Id:=_From.Id;
 	peer.Seen:=FChain.Clock();
 	FBook.Meet(peer);
-	Log(Format('%s, %u blocks', [_From.ToString, hello.Tip.Count]));
+	Log(tnPlain, 'peer', Format('%s, %s blocks', [_From.ToString, NumberToStr(hello.Tip.Count)]));
 	MeetTip(_From, hello.Tip);
 	Settle(_From);
 end;
@@ -620,10 +653,11 @@ begin
 	if Result in [vdAdded, vdSwitched]
 	then
 		begin
-			Log(Format('A new block of our own, %u', [FChain.Tail.Height-1]));
+			Inc(FOwnBlocks);
+			Log(tnGood, 'block', Format('A new block of our own, %s: %s SLD', [NumberToStr(FChain.Tail.Height-1), MoneyToStr(_Block.Miner.OutputSum)]));
 			FSync.Publish(_Block, txs);
 		end
-	else if Result=vdRefused then Log('Our own block is refused: '+FChain.Reason);
+	else if Result=vdRefused then Log(tnError, 'block', 'Our own block is refused: '+FChain.Reason);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // ОДИНОЧЕСТВО
@@ -643,7 +677,7 @@ begin
 	if droppable>=FChain.Tail.Height then droppable:=FChain.Tail.Height-1;
 	count:=FLone.Look(FriendCount, FChain.Tail.Height, FChain.NextWork, droppable, Now_);
 	if count=0 then Exit;
-	Log(Format('Nobody else for five minutes, and the difficulty is too small for a whole network. This looks like a branch of our own: the last %d blocks are thrown away', [count]));
+	Log(tnWarning, 'chain', Format('Nobody else for five minutes, and the difficulty is too small for a whole network. This looks like a branch of our own: the last %d blocks are thrown away', [count]));
 	FChain.RollBack(FChain.Tail.Height-1-count);
 	FFailures.Clear;
 end;
@@ -740,9 +774,12 @@ end;
 procedure TzNode.Part(_Neighbour: TzNeighbour; const _Reason: string; _Parting: TzParting);
 var
 	host: TzPeerAddress;
+	tone: TzTone;
 begin
 	if _Neighbour.IsGone then Exit;
-	if _Reason<>'' then Log(_Neighbour.ToString+' is left: '+_Reason);
+	tone:=tnQuiet;
+	if _Parting<>paQuiet then tone:=tnWarning;
+	if _Reason<>'' then Log(tone, 'peer', _Neighbour.ToString+' is left: '+_Reason);
 	_Neighbour.Hang;
 	FSync.Forget(_Neighbour);
 	if (_Parting=paWrong) and not (FSetup.IsLoopbackForgiven and _Neighbour.Address.IsLoopback)
@@ -865,11 +902,14 @@ end;
 function TzNode.IsUsed(const _Peer: TzPeer): Boolean;
 var
 	n: TzNeighbour;
+	id: UInt64;
 begin
-	Result:=(_Peer.Id=FId) or FCalls.ContainsKey(_Peer.Address);
+	// своими ушами слышанное вернее рассказанного: номер у узла новый при каждом запуске
+	if not FNames.TryGetValue(_Peer.Address, id) then id:=_Peer.Id;
+	Result:=(id=FId) or FCalls.ContainsKey(_Peer.Address);
 	if Result then Exit;
 	for n in FNeighbours do
-		if not n.IsGone and (n.Aim=aimTalk) and (n.IsIntroduced and (n.Id=_Peer.Id) or not n.IsGuest and (n.Address=_Peer.Address)) then Exit(True);
+		if not n.IsGone and (n.Aim=aimTalk) and (n.IsIntroduced and (n.Id=id) or not n.IsGuest and (n.Address=_Peer.Address)) then Exit(True);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNode.Learn(const _Friends, _Only, _Seeds: TArray<TzPeerAddress>);
@@ -877,6 +917,40 @@ begin
 	FSetup.Friends:=_Friends;
 	FSetup.Only:=_Only;
 	FSetup.Seeds:=_Seeds;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzNode.Remember(const _Address: TzPeerAddress; _Id: UInt64);
+begin
+	if FNames.Count>=REMEMBERED then FNames.Clear;
+	FNames.AddOrSetValue(_Address, _Id);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Раз в секунду: не сменилось ли то, чем узел занят
+procedure TzNode.LookAtStage;
+var
+	stage: TzStage;
+begin
+	if FriendCount>0 then FMet:=Now_;
+	stage:=FStage;
+	if FSync.IsAdopting then stage:=sgAdopting
+	else if FriendCount=0
+	then
+		begin
+			if Now_-FMet>=PATIENCE then stage:=sgAlone
+			else if stage=sgAdopting then stage:=sgMeeting;
+		end
+	else if FSync.IsFarBehind then stage:=sgCatchingUp
+	else if FHasCaughtUp then stage:=sgReady
+	else stage:=sgMeeting;
+	if (stage=FStage) and FIsStageTold then Exit;
+	FStage:=stage;
+	FIsStageTold:=True;
+	case stage of
+		sgMeeting: Log(tnStep, 'net', 'Looking for other nodes');
+		sgReady: Log(tnGood, 'sync', Format('Up to date with the network, %s blocks', [NumberToStr(FChain.Tail.Height)]));
+		sgAlone: Log(tnWarning, 'net', 'No other node answers. Calling them again and again');
+		// о двух остальных уже сказали те, кто этим занят
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNode.CallOne(const _Address: TzPeerAddress);

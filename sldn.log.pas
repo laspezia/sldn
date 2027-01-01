@@ -2,6 +2,8 @@
 // sldn.log — журнал узла: файл на каждый день в папке log
 //----------------------------------------------------------------------------------------------------------------------
 // Пишут сюда все потоки, поэтому на строке замок. Файл открывается и закрывается на каждую строку: их десятки в минуту, зато после падения в нём есть всё до последнего слова.
+// Тон строки (soldo.tone) в файле становится словом: step, ok, WARN, ERROR. По нему беду находят поиском, не читая всего.
+//
 // Журнал не имеет права уронить узел: диск полон или файл занят — строка пропадёт, а узел работает дальше.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.log;
@@ -33,10 +35,13 @@ implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.SysUtils,
-	System.IOUtils;
+	System.IOUtils,
+	soldo.tone,
+	sldn.screen;
 //----------------------------------------------------------------------------------------------------------------------
 const
 	NAME_FORMAT = 'yyyy-mm-dd';
+	MARKS: array[TzTone] of string = ('', 'step', 'ok', '', 'WARN', 'ERROR', '', '');
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzNodeLog.Create(const _Folder: string; _IsEcho: Boolean; _Days: Integer);
 begin
@@ -57,11 +62,14 @@ end;
 procedure TzNodeLog.Write(const _Text: string);
 var
 	now_: TDateTime;
-	line, day: string;
+	line, day, stamp, topic, text: string;
+	tone: TzTone;
 	attempt: Integer;
 begin
 	now_:=Now;
-	line:=FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', now_)+'  '+_Text;
+	stamp:=FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', now_);
+	ReadTold(_Text, tone, topic, text);
+	line:=stamp+'  '+MARKS[tone].PadRight(7)+topic.PadRight(7)+text;
 	FLock.Enter;
 	try
 		day:=FormatDateTime(NAME_FORMAT, now_);
@@ -81,9 +89,7 @@ begin
 			end;
 		if not FIsEcho then Exit;
 		try
-			Writeln(line);
-			// окно могли направить в файл, и там строка застряла бы до конца работы
-			Flush(Output);
+			ScreenWrite(ScreenLine(stamp, _Text)+#13#10);
 		except
 			FIsEcho:=False;                // писать больше некуда
 		end;
