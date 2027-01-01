@@ -179,6 +179,8 @@ resourcestring
 	S_NET_TEST = 'It is the test network';
 	S_SETTINGS = 'Settings: %s';
 	S_SETTINGS_MADE = 'Settings: %s. There was no such file, now there is: write the folder and the ports into it';
+	S_SETTINGS_TAKEN = 'Settings: %s. There was no such file, now there is, with the values from %s';
+	S_SETTINGS_LEFT = 'Not taken from there: %s';
 	S_UNKNOWN_SETTING = 'There is no such setting: %s';
 	S_WRONG_PORT = 'Expected a port in %s: [%s] outside=, not %s';
 	S_NO_DOOR = 'It can be asked, if there is a port in %s: [rpc] listen=';
@@ -627,7 +629,10 @@ procedure TzNodeConsole.PrintSettings;
 var
 	name: string;
 begin
-	if FSettings.IsNew then PrintLine(Format(S_SETTINGS_MADE, [FSettings.FileName])) else PrintLine(Format(S_SETTINGS, [FSettings.FileName]));
+	if FSettings.Conf<>'' then PrintLine(Format(S_SETTINGS_TAKEN, [FSettings.FileName, FSettings.Conf]))
+	else if FSettings.IsNew then PrintLine(Format(S_SETTINGS_MADE, [FSettings.FileName]))
+	else PrintLine(Format(S_SETTINGS, [FSettings.FileName]));
+	if FSettings.Left<>nil then PrintLine(Format(S_SETTINGS_LEFT, [string.Join(', ', FSettings.Left)]));
 	for name in FSettings.Unknown do PrintLine(Format(S_UNKNOWN_SETTING, [name]));
 end;
 //----------------------------------------------------------------------------------------------------------------------

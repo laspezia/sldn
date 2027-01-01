@@ -79,6 +79,7 @@ uses
 	sldn.http in '..\sldn.http.pas',
 	sldn.log in '..\sldn.log.pas',
 	sldn.names in '..\sldn.names.pas',
+	sldn.conf in '..\sldn.conf.pas',
 	sldn.settings in '..\sldn.settings.pas',
 	sldn.net in '..\sldn.net.pas',
 	soldolab in 'soldolab.pas',
@@ -5659,6 +5660,79 @@ begin
 	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Новый файл настроек там, где уже есть sldd.conf: узел обязан встать на те же порты и к тем же соседям, что и C++-узел
+procedure TestConf;
+var
+	folder, name: string;
+	settings: TzSettings;
+	addresses: TArray<TzPeerAddress>;
+	words: TArray<string>;
+
+	procedure Open(const _Conf: string; _Encoding: TEncoding = nil);
+	begin
+		FreeAndNil(settings);
+		if _Encoding=nil then _Encoding:=TEncoding.UTF8;
+		TFile.WriteAllBytes(TPath.Combine(folder, 'sldd.conf'), _Encoding.GetPreamble+_Encoding.GetBytes(_Conf));
+		if TFile.Exists(name) then TFile.Delete(name);
+		settings:=TzSettings.Create(name);
+	end;
+
+	function All(const _Section: string; const _Names: TArray<string>): string;
+	var
+		name_: string;
+	begin
+		Result:='';
+		for name_ in _Names do Result:=Result+'|'+settings.Text(_Section, name_);
+	end;
+
+begin
+	folder:=TPath.Combine(LabFolder, 'conf');
+	name:=TPath.Combine(folder, 'sldn.ini');
+	TDirectory.CreateDirectory(folder);
+	settings:=nil;
+	try
+		Open('data-dir = D:\Цепочка\   # здесь'#13#10'#p2p-bind-port = 1'#13#10'p2p-bind-port = 33721'#13#10'p2p-bind-ip=::1'#13#10'add-peer = node.example:33711'#13#10
+			+'add-priority-node = [::1]:33731'#10'ADD-PEER = 127.0.0.1:33741'#13#10'add-exclusive-node = 127.0.0.1:33751'#13#10'seed-node = a.example:1'#13#10'seed-node = b.example:2'#13#10
+			+'p2p-external-port = 40000'#13#10'hide-my-port'#13#10'testnet = yes'#13#10'rpc-bind-ip = 127.0.0.2'#13#10'rpc-bind-port = 33722'#13#10'rpc-user = one'#13#10'rpc-password = a=b;c'#13#10
+			+'rpc-allow-origin = https://explorer.example'#13#10'public = true'#13#10'start-mining = address'#13#10'mining-threads = 2'#13#10'service-name = slddsvc2'#13#10'log-level = 2'#13#10'log-level = 3'#13#10'no-upnp');
+		Check(settings.IsNew and (settings.Conf=TPath.Combine(folder, 'sldd.conf')) and (settings.Unknown=nil), 'a new file is made from sldd.conf');
+		Check(All('node', ['folder'])='|D:\Цепочка\sldn', 'a folder of its own inside that one: '+settings.Text('node', 'folder'));
+		Check(All('net', ['listen', 'friends', 'only', 'seeds'])='|[::1]:33721|node.example:33711, 127.0.0.1:33741, [::1]:33731|127.0.0.1:33751|a.example:1, b.example:2', 'the same nodes '+All('net', ['listen', 'friends', 'only', 'seeds']));
+		Check(All('net', ['outside', 'hide', 'testnet'])='|40000|1|1', 'the rest of the network');
+		Check(All('rpc', ['listen', 'user', 'password', 'origin', 'public'])='|127.0.0.2:33722|one|a=b;c|https://explorer.example|1', 'the same door for wallets '+All('rpc', ['listen', 'origin', 'public']));
+		Check(All('mine', ['address', 'threads'])+All('service', ['name'])+All('chain', ['folder'])='|address|2||', 'mining is the same, and the name of the service is not taken');
+		Check(string.Join(' ', settings.Left)='service-name log-level no-upnp', 'it is told what has no place here: '+string.Join(' ', settings.Left));
+		words:=settings.Places('net', 'friends', addresses);
+		Check((Length(words)=1) and (Length(addresses)=2) and (Length(settings.Addresses('net', 'listen'))=1) and (Length(settings.Addresses('rpc', 'listen'))=1), 'and all of it can be read');
+
+		// второй запуск: файл уже есть, и sldd.conf больше никто не спрашивает
+		TFile.WriteAllText(TPath.Combine(folder, 'sldd.conf'), 'p2p-bind-port = 5');
+		settings.Free;
+		settings:=nil;
+		settings:=TzSettings.Create(name);
+		Check(not settings.IsNew and (settings.Conf='') and (settings.Left=nil) and (settings.Text('net', 'listen')='[::1]:33721'), 'it is read only once');
+
+		// sldd, которому ничего не сказали, работает на обычных портах — и этот тоже
+		Open('# data-dir = D:\Soldo'#13#10'#public = true'#13#10#13#10'mining-threads = 0');
+		Check((All('node', ['folder'])+All('net', ['listen', 'friends', 'only', 'seeds', 'outside', 'hide', 'testnet'])+All('rpc', ['listen', 'user', 'password', 'origin', 'public'])+All('mine', ['address', 'threads'])
+			='||33711|||||||33712||||||') and (settings.Left=nil), 'nothing is said: the usual ports and nothing else');
+		Open('public = off'#13#10'hide-my-port = 0'#13#10'rpc-bind-ip = 0.0.0.0'#13#10'p2p-bind-ip = 127.0.0.1'#13#10'data-dir = T:\');
+		Check((All('rpc', ['listen', 'origin', 'public'])='|0.0.0.0:33712||') and (All('net', ['listen', 'hide'])='|127.0.0.1:33711|') and (settings.Text('node', 'folder')='T:\sldn'), 'what is off stays off');
+		Open('public='#13#10);
+		Check(All('rpc', ['origin', 'public'])='|*|1', 'an open node answers the pages of any site, as sldd does');
+		if TEncoding.ANSI.GetString(TEncoding.ANSI.GetBytes('Ц'))='Ц'
+		then
+			begin
+				Open('data-dir = D:\Цепочка', TEncoding.ANSI);
+				Check(settings.Text('node', 'folder')='D:\Цепочка\sldn', 'sldd.conf in the encoding of Windows');
+			end;
+		Open('');
+		Check(settings.Text('net', 'listen')='33711', 'an empty sldd.conf');
+	finally
+		settings.Free;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 // Правила, которым нужны часы, и контрольные точки из файла
 procedure TestClockAndPoints;
 var
@@ -6120,6 +6194,7 @@ begin
 					Writeln('Clocks and checkpoints');
 					TestClockAndPoints;
 					TestSettings;
+					TestConf;
 					TestLog;
 					TestPeers;
 				end;

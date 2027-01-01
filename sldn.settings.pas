@@ -7,9 +7,12 @@
 //
 // Так одна программа держит на одном компьютере несколько узлов: у каждого свой файл, а в нём своя папка и свои порты.
 //
-// Нет файла — программа пишет его сама, со всеми настройками и пояснениями, и каждая в нём закомментирована: пока её не тронули, действует обычное. Файл, который уже есть, программа
-// не меняет никогда. Всё, что она умеет прочесть, перечислено в KEYS: отсюда и готовый файл, и придирка к незнакомому имени. Опечатка в имени иначе прошла бы молча, а узел слушал бы не
-// там, где думает хозяин.
+// Нет файла — программа пишет его сама, со всеми настройками и пояснениями, и каждая в нём закомментирована: пока её не тронули, действует обычное. Но если рядом с программой лежит
+// sldd.conf, здесь уже работал C++-узел, и готовый файл получает его значения (sldn.conf). Для файла, названного ключом, sldd.conf ищут рядом с ним самим: иначе второй узел на том же
+// компьютере получил бы папку и порты первого. Файл, который уже есть, программа не меняет никогда.
+//
+// Всё, что она умеет прочесть, перечислено в KEYS: отсюда и готовый файл, и придирка к незнакомому имени. Опечатка в имени иначе прошла бы молча, а узел слушал бы не там, где думает
+// хозяин.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.settings;
 //----------------------------------------------------------------------------------------------------------------------
@@ -18,6 +21,7 @@ interface
 uses
 	System.SysUtils,
 	System.IniFiles,
+	sldn.conf,
 	soldo.peers;
 //----------------------------------------------------------------------------------------------------------------------
 type
@@ -76,7 +80,11 @@ type
 	private
 		FFileName: string;
 		FIsNew: Boolean;
+		FConf: string;
+		FLeft: TArray<string>;
 		FIni: TMemIniFile;
+		procedure Make(const _Conf: string);
+		class function ReadText(const _FileName: string): string; static;
 	public
 		// _FileName пуст — обычное место. Файла нет — создать
 		constructor Create(const _FileName: string);
@@ -94,7 +102,11 @@ type
 		property FileName: string read FFileName;
 		// Файла не было, и программа его только что написала
 		property IsNew: Boolean read FIsNew;
-		class function Template: string; static;
+		// sldd.conf, из которого она при этом взяла значения, и имена, которые оттуда не взяты
+		property Conf: string read FConf;
+		property Left: TArray<string> read FLeft;
+		// _Conf — чем заполнить, nil — ничем
+		class function Template(_Conf: TzConf = nil): string; static;
 		// Вынуть имя файла из слов командной строки
 		class function TakeFileName(var _Words: TArray<string>): string; static;
 	end;
@@ -113,6 +125,9 @@ resourcestring
 		'; Settings of sldn, a node of Soldo. Remove the ; to change something, start the node again after that.'#13#10+
 		'; Several nodes on one computer: a file like this for each, with a folder, ports and a service name of its own, then'#13#10+
 		';   sldn --config-file D:\Soldo\node2.ini run'#13#10;
+	S_FROM_CONF =
+		'; The values that are set have been taken from %s, it is not read any more'#13#10;
+	S_LEFT = '; Not taken: %s'#13#10;
 	S_WRONG_ADDRESS = 'Expected a port or an address with a port in %s: [%s] %s=, not %s';
 	S_WRONG_PLACE = 'Expected an address or a name of a node with a port in %s: [%s] %s=, not %s';
 	S_NO_FILE_NAME = 'Name a file after '+TzSettings.OPTION;
@@ -120,40 +135,81 @@ resourcestring
 constructor TzSettings.Create(const _FileName: string);
 var
 	lines: TStringList;
-	data: TBytes;
-	text: string;
-	utf8: TEncoding;
+	folder: string;
 begin
 	inherited Create;
-	if _FileName='' then FFileName:=TPath.ChangeExtension(TPath.Combine(TPath.Combine(ExtractFilePath(ParamStr(0)), 'INI'), ExtractFileName(ParamStr(0))), '.ini') else FFileName:=TPath.GetFullPath(_FileName);
-	if not TFile.Exists(FFileName)
+	folder:=ExtractFilePath(ParamStr(0));
+	if _FileName=''
 	then
+		FFileName:=TPath.ChangeExtension(TPath.Combine(TPath.Combine(folder, 'INI'), ExtractFileName(ParamStr(0))), '.ini')
+	else
 		begin
-			TDirectory.CreateDirectory(ExtractFilePath(FFileName));
-			TFile.WriteAllText(FFileName, Template, TEncoding.ASCII);
-			FIsNew:=True;
+			FFileName:=TPath.GetFullPath(_FileName);
+			folder:=ExtractFilePath(FFileName);
 		end;
-	// Блокнот сохраняет по-разному, а в пути к папке бывают и русские буквы. Не похоже на UTF-8 — значит, в кодировке Windows
-	data:=TFile.ReadAllBytes(FFileName);
-	utf8:=TUTF8Encoding.Create(CP_UTF8, MB_ERR_INVALID_CHARS, 0);
-	try
-		try
-			text:=utf8.GetString(data);
-		except
-			on EEncodingError do text:=TEncoding.ANSI.GetString(data);
-		end;
-	finally
-		utf8.Free;
-	end;
-	if text.StartsWith(#$FEFF) then Delete(text, 1, 1);
+	if not TFile.Exists(FFileName) then Make(TPath.Combine(folder, CONF_NAME));
 	FIni:=TMemIniFile.Create('');
 	lines:=TStringList.Create;
 	try
-		lines.Text:=text;
+		lines.Text:=ReadText(FFileName);
 		FIni.SetStrings(lines);
 	finally
 		lines.Free;
 	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// _Conf — где лежал бы sldd.conf; нет его — значений не будет
+procedure TzSettings.Make(const _Conf: string);
+var
+	conf_: TzConf;
+	text: string;
+	plain: TEncoding;
+begin
+	conf_:=nil;
+	// без метки в начале: её не ждут старые редакторы, а ReadText узнаёт UTF-8 и так
+	plain:=TUTF8Encoding.Create(False);
+	try
+		if TFile.Exists(_Conf)
+		then
+			begin
+				conf_:=TzConf.Create(ReadText(_Conf));
+				FConf:=_Conf;
+				FLeft:=conf_.Left;
+			end;
+		text:=Template(conf_);
+		if FConf<>''
+		then
+			begin
+				if FLeft<>nil then text:=Format(S_LEFT, [string.Join(', ', FLeft)])+text;
+				text:=Format(S_FROM_CONF, [FConf])+text;
+			end;
+		TDirectory.CreateDirectory(ExtractFilePath(FFileName));
+		TFile.WriteAllText(FFileName, text, plain);
+		FIsNew:=True;
+	finally
+		plain.Free;
+		conf_.Free;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Блокнот сохраняет по-разному, а в пути к папке бывают и русские буквы. Не похоже на UTF-8 — значит, в кодировке Windows
+class function TzSettings.ReadText(const _FileName: string): string;
+var
+	data: TBytes;
+	utf8: TEncoding;
+begin
+	data:=TFile.ReadAllBytes(_FileName);
+	utf8:=TUTF8Encoding.Create(CP_UTF8, MB_ERR_INVALID_CHARS, 0);
+	try
+		try
+			Result:=utf8.GetString(data);
+		except
+			on EEncodingError do Result:=TEncoding.ANSI.GetString(data);
+		end;
+	finally
+		utf8.Free;
+	end;
+	if Result.StartsWith(#$FEFF) then Delete(Result, 1, 1);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzSettings.Destroy;
@@ -162,17 +218,19 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-class function TzSettings.Template: string;
+class function TzSettings.Template(_Conf: TzConf): string;
 var
 	i: Integer;
-	line: string;
+	line, value: string;
 begin
 	Result:=S_TOP;
 	for i:=0 to High(KEYS) do
 		begin
 			if (i=0) or (KEYS[i].Section<>KEYS[i-1].Section) then Result:=Result+#13#10'['+KEYS[i].Section+']'#13#10;
 			for line in KEYS[i].Help.Split(['|']) do Result:=Result+'; '+line+#13#10;
-			Result:=Result+';'+KEYS[i].Name+' = '+KEYS[i].Sample+#13#10;
+			value:='';
+			if _Conf<>nil then value:=_Conf.Value(KEYS[i].Section, KEYS[i].Name);
+			if value<>'' then Result:=Result+KEYS[i].Name+' = '+value+#13#10 else Result:=Result+';'+KEYS[i].Name+' = '+KEYS[i].Sample+#13#10;
 		end;
 end;
 //----------------------------------------------------------------------------------------------------------------------

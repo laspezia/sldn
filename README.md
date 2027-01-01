@@ -22,7 +22,7 @@ Delphi 12, Windows x64, nothing else is needed:
     .\build.cmd sldn.dproj Release
 
 The program is in the folder `out`. `sldn help` lists the commands. At the first start the program makes a file of settings with explanations, `INI\sldn.ini`
-next to itself: write the folder for the chain into it.
+next to itself: write the folder for the chain into it. If there is an `sldd.conf` next to the program, the values come from there.
 
 # Checks
 
