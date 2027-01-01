@@ -237,7 +237,7 @@ resourcestring
 	S_NOT_ADDRESS = 'It is not an address of Soldo: %s';
 	S_MINE_STARTED = 'Mining for %s, threads: %d';
 	S_MINE_STOPPED = 'Mining is stopped';
-	S_HELLO = 'a node of Soldo written in Delphi';
+	S_HELLO = 'Soldo New Generation Daemon';
 	S_STARTS = '%s, starts';
 	S_STATE = 'state';
 	S_OFF = 'the network is off, "net" turns it on';
@@ -260,11 +260,11 @@ resourcestring
 	S_DIFFICULTY = 'difficulty';
 	S_COINS = 'all coins';
 	S_USAGE_STAT = 'stat, or stat <height>, or stat <hash>';
-	S_CONNECTS_HEAD = '  way  alive      height      state                node              address';
-	S_CONNECTS_LINE = '  %s  %-9s  %-10s  ';
-	S_CONNECTS_STATE = '%-19s  ';
-	S_CONNECTS_END = '%-16s  %s';
-	S_IN = 'in ';
+	S_WAY = 'way';
+	S_ALIVE = 'alive';
+	S_NODE = 'node';
+	S_ADDRESS = 'address';
+	S_IN = 'in';
 	S_OUT = 'out';
 	S_SAME = 'the same chain';
 	S_AHEAD = 'ahead by %s';
@@ -289,6 +289,10 @@ const
 	PROGRESS_SECONDS = 15;
 	PROMPT = '> ';
 	HELP_WIDTH = 22;
+	// Таблица соседей: заголовок и строки — по одной и той же мерке. «59 min 59 s» — самое длинное время
+	CONNECTS_LINE = '  %-3s  %-11s  %-10s  ';
+	CONNECTS_STATE = '%-19s  ';
+	CONNECTS_END = '%-16s  %s';
 	LIST_COUNT = 20;
 	LOG_DAYS = 30;                     // сколько дней хранить журнал, если в настройках не сказано
 	CHECKPOINTS_NAME = 'checkpoints.txt';
@@ -803,7 +807,7 @@ var
 	here: UInt64;
 begin
 	if FNet=nil then raise Exception.Create(S_NET_OFF);
-	SayLine(Toned(tnStep, S_CONNECTS_HEAD));
+	SayLine(Toned(tnStep, Format(CONNECTS_LINE+CONNECTS_STATE+CONNECTS_END, [S_WAY, S_ALIVE, S_HEIGHT, S_STATE, S_NODE, S_ADDRESS])));
 	here:=FNode.Tail.Height;
 	for n in FNet.Node.Neighbours do
 		begin
@@ -841,8 +845,8 @@ begin
 					else state:=S_OTHER_TIP;
 					stateTone:=tnWarning;
 				end;
-			SayLine(Toned(tone, Format(S_CONNECTS_LINE, [way, SpanToText((GetTickCount64-n.Opened) div 1000), NumberToStr(n.Tip.Count)]))+Toned(stateTone, Format(S_CONNECTS_STATE, [state]))
-				+Toned(tone, Format(S_CONNECTS_END, [IntToHex(n.Id, 16), n.Address.ToString])));
+			SayLine(Toned(tone, Format(CONNECTS_LINE, [way, SpanToText((GetTickCount64-n.Opened) div 1000), NumberToStr(n.Tip.Count)]))+Toned(stateTone, Format(CONNECTS_STATE, [state]))
+				+Toned(tone, Format(CONNECTS_END, [IntToHex(n.Id, 16), n.Address.ToString])));
 		end;
 	if FNet.Node.Neighbours.Count=0 then SayLine(Toned(tnWarning, S_NOBODY));
 end;
