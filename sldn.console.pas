@@ -1,7 +1,12 @@
 ﻿//----------------------------------------------------------------------------------------------------------------------
 // sldn.console — команды программы: из командной строки или с приглашения
 //----------------------------------------------------------------------------------------------------------------------
-// Без аргументов программа ждёт команд, как консоль настоящего демона; с аргументами — выполняет одну и выходит. Команды и там, и там одни.
+// Без аргументов программа включает узел, как sldd: открывает цепочку, соединяется с другими и ждёт команд. С аргументами выполняет одну команду и выходит. Команды и там, и там одни.
+//
+// Строки о происходящем приходят из потока узла, а команды набирает человек, и окно у них одно. Поэтому на выводе замок, а строка, пришедшая, пока ждём команды, встаёт на место
+// приглашения, и оно печатается под ней заново. То же самое пишется в журнал, sldn.log: окно закроют, а он останется.
+//
+// Закрыть окно или нажать Ctrl+C — то же, что exit. Windows говорит об этом в своём потоке, и главный может в этот миг закрывать узел сам: кто первый взял Closing, тот и закрывает.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.console;
 //----------------------------------------------------------------------------------------------------------------------
@@ -9,6 +14,7 @@ interface
 //----------------------------------------------------------------------------------------------------------------------
 uses
 	System.SysUtils,
+	System.SyncObjs,
 	soldo.chainfile,
 	soldo.store,
 	soldo.chain,
@@ -20,6 +26,7 @@ uses
 	sldn.settings,
 	sldn.firewall,
 	sldn.http,
+	sldn.log,
 	sldn.net;
 //----------------------------------------------------------------------------------------------------------------------
 type
@@ -50,8 +57,12 @@ type
 		FWork: TzWork;
 		FSettings: TzSettings;
 		FAnswer: TStringBuilder;       // не nil — печатаем не в окно, а в ответ тому, кто спросил по HTTP
+		FScreen: TCriticalSection;     // в окно пишет кто-то один
+		FIsAsking: Boolean;            // на экране приглашение, ждём команды
+		FLog: TzNodeLog;               // nil — узел не включали или журнал ведёт тот, кто нас завёл
 		procedure ChooseNetwork;
 		function IsTest: Boolean;
+		function IsTheirFolder(const _Folder: string): Boolean;
 		function GetOld: TzChainFile;
 		function GetNode: TzChain;
 		function GetChain: TzBlockSource;
@@ -69,6 +80,8 @@ type
 		procedure OpenDoor;
 		procedure PrintSettings;
 		procedure CloseNet;
+		procedure StartNode;
+		procedure ShowTip;
 		procedure StopSoon(_Code: Integer);
 		procedure SwitchMining(const _Words: TArray<string>);
 		procedure SwitchNet(const _Words: TArray<string>);
@@ -91,7 +104,8 @@ type
 		destructor Destroy; override;
 		// код выхода программы: 0 — всё хорошо, 1 — проверка нашла расхождение, 2 — ошибка
 		function RunOnce(const _Words: TArray<string>): Integer;
-		procedure RunPrompt;
+		// Включить узел и ждать команд. _IsWithNet = False — только ждать
+		procedure RunPrompt(_IsWithNet: Boolean);
 		function IsNetOn: Boolean;
 		// Включить сеть и всё, что к ней написано в ini
 		procedure OpenNet;
@@ -101,6 +115,8 @@ type
 		property Trouble: string read FTrouble;
 		// Куда писать о происходящем; не задано — в окно
 		property OnLine: TProc<string> read FOnLine write FOnLine;
+		// Журнал в папке узла
+		function NewLog(_IsEcho: Boolean): TzNodeLog;
 		function NodeFolder: string;
 		function OldFolder: string;
 		// Порты, в которые приходят с других компьютеров. В настройках сказано брандмауэр не трогать — пусто
@@ -131,15 +147,14 @@ uses
 	soldo.neighbour,
 	soldo.node,
 	soldo.walk,
+	soldo.adopt,
 	z.u.json;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_NO_FOLDER = 'Where is the chain? Write the folder with chain.data into %s: [%s] %s=';
-	S_NO_NODE = 'Where may this node keep its chain? Write an empty folder into %s: [%s] %s=';
+	S_NO_NODE = 'Where may this node keep its chain, about 20 GB? Write an empty folder into %s: [%s] %s=';
+	S_THEIR_FOLDER = '%s is the folder of sldd: its blocks are used from there, and what this node keeps itself is in %s';
 	S_BRANCHES = 'branches';
-	S_NOTHING_NEW = 'There is nothing new in the old chain, the last block here is %s';
-	S_NOT_TAKEN = 'The block %s is not taken: %s';
-	S_ADOPTED = 'Taken %s blocks in %d s, ring signatures checked %s, proofs %s';
 	S_USAGE_BACK = 'rollback <count of blocks>';
 	S_TOO_MANY = 'Only %s blocks can be taken off';
 	S_USAGE_FIND = 'find <hash, 64 digits>';
@@ -211,14 +226,24 @@ resourcestring
 	S_NOT_ADDRESS = 'It is not an address of Soldo: %s';
 	S_MINE_STARTED = 'Mining for %s, %d threads';
 	S_HELLO = 'sldn, a Soldo node written in Delphi. It keeps the chain, checks it and talks to other nodes';
+	S_HOW = 'Type a command at any time: help lists them, exit stops the node';
+	S_HOW_OFFLINE = 'Type a command: help lists them, net starts the node';
+	S_TIP = 'The chain: %s blocks, the last one is of %s';
+	S_EMPTY = 'The chain in %s is empty yet';
+	S_COMMANDS_THERE = 'The commands typed here go to that node';
+	S_STOPPING = 'The node stops';
 //----------------------------------------------------------------------------------------------------------------------
 const
 	KEY_FOLDER = 'folder';
 	KEY_LISTEN = 'listen';
+	CHAIN_NAME = 'chain.data';         // блоки sldd, и прежнего вида, и нового
+	OWN_FOLDER = 'sldn';               // своё, если назвали папку sldd
 	LONE_NAME = 'alone.txt';
 	PORTION = 2048;                    // блоков за одно чтение
 	PROGRESS_SECONDS = 15;
+	PROMPT = '> ';
 	LIST_COUNT = 20;
+	LOG_DAYS = 30;                     // сколько дней хранить журнал, если в настройках не сказано
 	CHECKPOINTS_NAME = 'checkpoints.txt';
 	OPTION_RINGS = 'rings=';
 	OPTION_WORKS = 'works=';
@@ -239,7 +264,7 @@ const
 		'  work <step> [from] [to]   only the work, and only of every so many blocks: no need to begin with the first'#13#10+
 		''#13#10+
 		'  These need a folder of this node in the settings, [node] folder='#13#10+
-		'  adopt [to]            take the blocks of the old chain one by one, as if from the network'#13#10+
+		'  adopt [to]            take the blocks that sldd keeps in [chain] folder=, without any network; a new node does it by itself'#13#10+
 		'  status                the chain of this node'#13#10+
 		'  rollback <count>      take the last blocks off; adopt brings them back'#13#10+
 		'  find <hash>           a block or a payment'#13#10+
@@ -249,25 +274,39 @@ const
 		'  pool                  the payments that wait for a block'#13#10+
 		'  mine <address> [threads], mine off'#13#10+
 		''#13#10+
-		'  Only as arguments of the program: sldn run works without this prompt, sldn service install makes it a Windows service'#13#10+
+		'  As arguments of the program: nothing starts the node with this prompt, sldn offline only the prompt'#13#10+
+		'  sldn run is the node without a prompt, sldn service install makes it a Windows service'#13#10+
 		'  sldn --config-file <file> ...   other settings: so one computer keeps several nodes'#13#10+
 		'  If the node works already, as a service too, sldn <command> asks it: [rpc] listen= must be there'#13#10+
 		'  help, exit';
+//----------------------------------------------------------------------------------------------------------------------
+var
+	Closing: TRTLCriticalSection;      // узел закрывает кто-то один, см. шапку. Живёт до самого конца: поток Windows может ждать её и тогда, когда главный уже выходит
+	Shown: TzNodeConsole;              // чьё сейчас окно
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzNodeConsole.Create(_Settings: TzSettings);
 begin
 	inherited Create;
 	FSettings:=_Settings;
 	FWork:=TzWork.Create;
+	FScreen:=TCriticalSection.Create;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzNodeConsole.Destroy;
 begin
-	CloseNet;
+	EnterCriticalSection(Closing);
+	try
+		if Shown=Self then Shown:=nil;
+		CloseNet;
+	finally
+		LeaveCriticalSection(Closing);
+	end;
 	FNode.Free;
 	FStore.Free;
 	FWork.Free;
 	FOld.Free;
+	FLog.Free;
+	FScreen.Free;
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -294,14 +333,39 @@ begin
 			FOnLine(_Line);
 			Exit;
 		end;
-	Writeln('  ', _Line);
-	Flush(Output);
+	if FLog<>nil
+	then
+		begin
+			FLog.Write(_Line);
+			_Line:=FormatDateTime('hh:nn:ss', Now)+'  '+_Line;
+		end;
+	FScreen.Enter;
+	try
+		if FIsAsking then Write(#13);
+		Writeln('  ', _Line);
+		if FIsAsking then Write(PROMPT);
+		Flush(Output);
+	finally
+		FScreen.Leave;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Ответ на команду: в окно, а спросили по HTTP — туда
 procedure TzNodeConsole.Say(const _Text: string);
 begin
-	if FAnswer<>nil then FAnswer.Append(_Text) else Write(_Text);
+	if FAnswer<>nil
+	then
+		begin
+			FAnswer.Append(_Text);
+			Exit;
+		end;
+	FScreen.Enter;
+	try
+		Write(_Text);
+		Flush(Output);
+	finally
+		FScreen.Leave;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.SayLine(const _Text: string);
@@ -309,14 +373,29 @@ begin
 	Say(_Text+#13#10);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Своей папкой называют ту, где цепочка уже лежит: это первое, что приходит в голову. Хозяин там sldd, и два набора файлов в одной папке только запутали бы. Поэтому блоки берём оттуда, а
+// своё кладём внутрь, в отдельную папку. Если же там уже есть своя база — значит, так узел и жил, и трогать это нельзя
+function TzNodeConsole.IsTheirFolder(const _Folder: string): Boolean;
+begin
+	Result:=(_Folder<>'') and TFile.Exists(TPath.Combine(_Folder, CHAIN_NAME)) and not TFile.Exists(TPath.Combine(_Folder, TzStore.BASE_NAME));
+end;
+//----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.NodeFolder: string;
 begin
 	Result:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+	if IsTheirFolder(Result) then Result:=TPath.Combine(Result, OWN_FOLDER);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.OldFolder: string;
+var
+	folder: string;
 begin
-	if IsTest then Result:='' else Result:=FSettings.Text(FSettings.CHAIN, KEY_FOLDER);
+	// у пробной сети цепочка своя, и чужая ей ни к чему
+	if IsTest then Exit('');
+	Result:=FSettings.Text(FSettings.CHAIN, KEY_FOLDER);
+	if Result<>'' then Exit;
+	folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+	if IsTheirFolder(folder) then Result:=folder;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.GetOld: TzChainFile;
@@ -326,7 +405,7 @@ begin
 	if FOld=nil
 	then
 		begin
-			folder:=FSettings.Text(FSettings.CHAIN, KEY_FOLDER);
+			folder:=OldFolder;
 			if folder='' then raise Exception.CreateFmt(S_NO_FOLDER, [FSettings.FileName, FSettings.CHAIN, KEY_FOLDER]);
 			FOld:=TzChainFile.Create(folder);
 		end;
@@ -341,11 +420,10 @@ begin
 	then
 		begin
 			ChooseNetwork;
-			folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+			folder:=NodeFolder;
 			if folder='' then raise Exception.CreateFmt(S_NO_NODE, [FSettings.FileName, FSettings.NODE, KEY_FOLDER]);
 			if TFile.Exists(TPath.Combine(folder, CHECKPOINTS_NAME)) then LoadCheckpoints(TPath.Combine(folder, CHECKPOINTS_NAME));
-			// у пробной сети цепочка своя, и старая ей ни к чему
-			if IsTest then FStore:=TzStore.Create(folder, '', PrintLine) else FStore:=TzStore.Create(folder, FSettings.Text(FSettings.CHAIN, KEY_FOLDER), PrintLine);
+			FStore:=TzStore.Create(folder, OldFolder, PrintLine);
 			FNode:=TzChain.Create(FStore, PrintLine);
 		end;
 	Result:=FNode;
@@ -355,7 +433,7 @@ function TzNodeConsole.GetChain: TzBlockSource;
 var
 	folder: string;
 begin
-	folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+	folder:=NodeFolder;
 	// в новой папке пока один первый блок, и показывать там нечего
 	if (folder<>'') and TDirectory.Exists(folder) and (Node.Tail.Height>1) then Result:=FStore else Result:=Old;
 end;
@@ -620,6 +698,7 @@ end;
 // Дверь — первой: за ней могут ждать ответа узла. Потом сеть: её поток держит цепочку
 procedure TzNodeConsole.CloseNet;
 begin
+	if FNet<>nil then PrintLine(S_STOPPING);
 	FreeAndNil(FHttp);
 	FreeAndNil(FRpc);
 	FreeAndNil(FHost);
@@ -638,6 +717,21 @@ begin
 	else PrintLine(Format(S_SETTINGS, [FSettings.FileName]));
 	if FSettings.Left<>nil then PrintLine(Format(S_SETTINGS_LEFT, [string.Join(', ', FSettings.Left)]));
 	for name in FSettings.Unknown do PrintLine(Format(S_UNKNOWN_SETTING, [name]));
+	name:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+	if IsTheirFolder(name) then PrintLine(Format(S_THEIR_FOLDER, [name, NodeFolder]));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNodeConsole.NewLog(_IsEcho: Boolean): TzNodeLog;
+begin
+	Result:=TzNodeLog.Create(TPath.Combine(NodeFolder, 'log'), _IsEcho, StrToIntDef(FSettings.Text(FSettings.LOG, 'days'), LOG_DAYS));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Где кончается наша цепочка: первое, что хочется знать, когда узел включён
+procedure TzNodeConsole.ShowTip;
+begin
+	// один только первый блок, он записан в самой программе
+	if FNode.Tail.Height<=1 then PrintLine(Format(S_EMPTY, [FStore.Folder]))
+	else PrintLine(Format(S_TIP, [NumberToStr(FNode.Tail.Height), TimeToText(TzBlockView.Load(FStore, FStore.Count-1).Stored.Block.Time)]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Одно число — порт для всех. Пробной сети чужие ни к чему, пока их не назвали
@@ -688,7 +782,10 @@ var
 	port: Integer;
 	address: TzPeerAddress;
 begin
+	PrintSettings;
 	Node;                                      // открыть
+	if (FLog=nil) and not Assigned(FOnLine) then FLog:=NewLog(False);
+	ShowTip;
 	setup:=TzNodeSetup.Usual;
 	listen_:=ListenAt;
 	SetLength(names, 3);
@@ -704,7 +801,6 @@ begin
 	if (outside<>'') and (not TryStrToInt(outside, port) or (port<1) or (port>65535)) then raise Exception.CreateFmt(S_WRONG_PORT, [FSettings.FileName, FSettings.NET, outside]);
 	if outside<>'' then setup.Port:=port;
 	if FSettings.Flag(FSettings.NET, 'hide') then setup.Port:=0;
-	PrintSettings;
 	if IsTest then PrintLine(S_NET_TEST);
 	for address in listen_ do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
 	if listen_=nil then PrintLine(S_NET_DEAF);
@@ -786,7 +882,8 @@ begin
 			if Assigned(FOnStop) then FOnStop()
 			else
 				begin
-					CloseNet;
+					EnterCriticalSection(Closing);  // и не отпускаем: дальше закрываем только мы
+					if Shown<>nil then CloseNet;
 					ExitProcess(_Code);        // главный поток ждёт команды с клавиатуры, и разбудить его нечем
 				end;
 		end).Start;
@@ -869,57 +966,23 @@ begin
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Отдать узлу блоки старой цепочки по одному, как отдавали бы соседи. Прервать можно в любой миг: следующий раз продолжит с того же места
+// То же, что узел делает сам при первом запуске, но без сети и, если сказано, не до конца
 procedure TzNodeConsole.Adopt(const _Words: TArray<string>);
 var
-	source: TzChainFile;
-	stored: TzStoredBlock;
-	txs: TArray<TzTx>;
-	first, last, height: UInt32;
-	i: Integer;
-	watch: TStopwatch;
-	shown: Int64;
+	adoption: TzAdoption;
+	last: UInt32;
 begin
-	source:=Node.Store.Old;
-	if source=nil then raise Exception.CreateFmt(S_NO_FOLDER, [FSettings.FileName, FSettings.CHAIN, KEY_FOLDER]);
-	last:=source.Count;
-	if (Length(_Words)>1) and (Number(_Words[1])<last) then last:=Number(_Words[1])+1;
-	first:=Node.Store.Count;
-	if first>=last
-	then
-		begin
-			SayLine(Format(S_NOTHING_NEW, [NumberToStr(first-1)]));
-			Exit;
-		end;
+	if Node.Store.Old=nil then raise Exception.CreateFmt(S_NO_FOLDER, [FSettings.FileName, FSettings.CHAIN, KEY_FOLDER]);
+	last:=High(UInt32);
+	if Length(_Words)>1 then last:=Number(_Words[1]);
 	SetPriorityClass(GetCurrentProcess, IDLE_PRIORITY_CLASS);
-	Node.Store.Hurry(True);
+	adoption:=TzAdoption.Create(Node, PrintLine);
 	try
-		watch:=TStopwatch.StartNew;
-		shown:=0;
-		for height:=first to last-1 do
-			begin
-				// подряд — кусками; те же куски потом берёт хранилище, когда ищет, нет ли такого блока в старом файле
-				if not source.IsLoaded(height)
-				then
-					if last-height<PORTION then source.Load(height, last-height) else source.Load(height, PORTION);
-				stored:=source.ReadLoaded(height);
-				SetLength(txs, High(stored.Txs));
-				for i:=0 to High(txs) do txs[i]:=stored.Txs[i+1].Tx;
-				if Node.Take(stored.Block, txs)<>vdAdded
-				then
-					raise Exception.CreateFmt(S_NOT_TAKEN, [NumberToStr(height), Node.Reason]);
-				if watch.ElapsedMilliseconds-shown>=PROGRESS_SECONDS*1000
-				then
-					begin
-						shown:=watch.ElapsedMilliseconds;
-						SayLine(Format(S_PROGRESS, [NumberToStr(height+1), NumberToStr(last), UInt64(height+1)*100 div last, shown div 1000]));
-						Flush(Output);
-					end;
-			end;
+		while (Node.Tail.Height<=last) and adoption.Step do adoption.TellProgress;
 		Node.Store.Commit;
-		SayLine(Format(S_ADOPTED, [NumberToStr(last-first), watch.ElapsedMilliseconds div 1000, NumberToStr(Node.Judge.RingsChecked), NumberToStr(Node.Judge.WorksChecked)]));
 		ShowStatus;
 	finally
-		Node.Store.Hurry(False);
+		adoption.Free;
 		SetPriorityClass(GetCurrentProcess, NORMAL_PRIORITY_CLASS);
 	end;
 end;
@@ -1124,7 +1187,7 @@ var
 begin
 	try
 		// Папку держит другой узел — выяснить это раньше всего: ответить может только он
-		folder:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
+		folder:=NodeFolder;
 		if (FNode=nil) and (folder<>'') and TDirectory.Exists(folder) and IsForRunning(_Words) then Node;
 		if Execute(_Words) then Result:=0 else Result:=1;
 		Flush(Output);
@@ -1143,26 +1206,75 @@ begin
 	Result:=FNet<>nil;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-procedure TzNodeConsole.RunPrompt;
+// Ctrl+C, закрытое окно, конец сеанса. Windows зовёт это в отдельном потоке, а закрытому окну даёт пять секунд
+function OnCtrl(_Kind: DWORD): BOOL; stdcall;
+begin
+	EnterCriticalSection(Closing);
+	Result:=(Shown=nil) or Shown.IsNetOn;
+	if not Result or (Shown=nil)
+	then
+		begin
+			LeaveCriticalSection(Closing);    // закрывать нечего: или сети нет, или главный поток уже всё закрыл и выходит
+			Exit;
+		end;
+	Shown.CloseNet;
+	ExitProcess(0);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Не вышло — причина на экране, а приглашение остаётся: окно, которое исчезло само, ничего не объяснит
+procedure TzNodeConsole.StartNode;
+begin
+	try
+		OpenNet;
+	except
+		on e: EzTaken do
+			begin
+				PrintLine(e.Message);
+				if FSettings.Addresses(FSettings.RPC, KEY_LISTEN)=nil then PrintLine(Format(S_NO_DOOR, [FSettings.FileName])) else PrintLine(S_COMMANDS_THERE);
+			end;
+		on e: Exception do
+			begin
+				PrintLine(e.Message);
+				CloseNet;                      // сеть могла включиться наполовину: узлы есть, а двери для кошельков нет
+			end;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzNodeConsole.RunPrompt(_IsWithNet: Boolean);
 var
 	line: string;
 	words: TArray<string>;
+	isOver: Boolean;
 begin
-	Writeln(S_HELLO);
-	Writeln(HELP);
-	Writeln;
-	PrintSettings;
+	Shown:=Self;
+	SetConsoleCtrlHandler(@OnCtrl, True);
+	SayLine(S_HELLO);
+	if _IsWithNet or IsNetOn then SayLine(S_HOW) else SayLine(S_HOW_OFFLINE);
+	SayLine;
+	if _IsWithNet then StartNode
+	else if not IsNetOn then PrintSettings;
 	repeat
+		FScreen.Enter;
 		Writeln;
-		Write('> ');
-		if Eof(Input) then Exit;
-		Readln(line);
+		Write(PROMPT);
+		Flush(Output);
+		FIsAsking:=True;
+		FScreen.Leave;
+		isOver:=Eof(Input);
+		if not isOver then Readln(line);
+		FScreen.Enter;
+		FIsAsking:=False;
+		FScreen.Leave;
+		if isOver then Exit;
 		words:=line.Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
 		if words=nil then Continue;
 		if SameText(words[0], 'exit') or SameText(words[0], 'quit') then Exit;
 		RunOnce(words);
 	until False;
 end;
+//----------------------------------------------------------------------------------------------------------------------
+initialization
+	InitializeCriticalSection(Closing);
 //----------------------------------------------------------------------------------------------------------------------
 end.
 //----------------------------------------------------------------------------------------------------------------------

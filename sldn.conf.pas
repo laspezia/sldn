@@ -53,6 +53,7 @@ const
 	P2P_PORT = '33711';                    // обычные порты sldd
 	RPC_PORT = '33712';
 	OWN_FOLDER = 'sldn';
+	CHAIN_NAME = 'chain.data';
 //----------------------------------------------------------------------------------------------------------------------
 // Разбор — как у sldd: «#» и всё за ним — примечание, где бы он ни стоял, кавычек нет
 constructor TzConf.Create(const _Text: string);
@@ -130,9 +131,15 @@ var
 	folder, friends, threads, origin: string;
 begin
 	folder:=Said('data-dir');
-	// короткий путь sldd считает от папки, в которой его запустили; здесь он должен значить одно и то же всегда
-	if folder<>'' then folder:=IncludeTrailingPathDelimiter(ExpandFileName(folder))+OWN_FOLDER;
-	Tell(TzSettings.NODE, 'folder', folder);
+	if folder<>''
+	then
+		begin
+			// короткий путь sldd считает от папки, в которой его запустили; здесь он должен значить одно и то же всегда
+			folder:=IncludeTrailingPathDelimiter(ExpandFileName(folder));
+			Tell(TzSettings.NODE, 'folder', folder+OWN_FOLDER);
+			// блоки там уже лежат — незачем качать их второй раз
+			if FileExists(folder+CHAIN_NAME) then Tell(TzSettings.CHAIN, 'folder', ExcludeTrailingPathDelimiter(folder));
+		end;
 
 	Tell(TzSettings.NET, 'listen', Place(Said('p2p-bind-ip'), Said('p2p-bind-port'), P2P_PORT));
 	// два имени одного и того же, разница между ними только внутри sldd

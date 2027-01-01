@@ -3,7 +3,7 @@
 //----------------------------------------------------------------------------------------------------------------------
 // Узел полезен, пока работает, а работать он должен и тогда, когда никто не вошёл в Windows. Для этого есть службы.
 //
-//	sldn run				сеть и всё остальное из ini, но без приглашения; Ctrl+C — закончить
+//	sldn run				тот же узел, что и без аргументов, но без приглашения; Ctrl+C — закончить
 //	sldn service install	поставить службой и запустить. Нужны права администратора, как и для следующих двух
 //	sldn service remove		остановить и снять
 //	sldn service start, stop
@@ -49,7 +49,6 @@ const
 	START_MS = 10*60*1000;                 // базу прежнего вида один раз пересчитывают, а это минуты
 	STOP_MS = 2*60*1000;
 	WAIT_MS = 30000;
-	LOG_DAYS = 30;                         // сколько дней хранить журнал, если в настройках не сказано
 	ERROR_NOT_BY_WINDOWS = 1063;           // ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, в Delphi её нет
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
@@ -86,7 +85,7 @@ begin
 	try
 		if console.NodeFolder='' then raise Exception.Create(S_NO_NODE);
 		// у службы окна нет, и писать в него — ошибка
-		log:=TzNodeLog.Create(TPath.Combine(console.NodeFolder, 'log'), _IsEcho, StrToIntDef(Settings.Text(Settings.LOG, 'days'), LOG_DAYS));
+		log:=console.NewLog(_IsEcho);
 		log.Write(S_STARTED);
 		try
 			console.OnLine:=
@@ -123,6 +122,8 @@ function OnCtrl(_Kind: DWORD): BOOL; stdcall;
 begin
 	SetEvent(Stop);
 	Result:=True;
+	// Окно закрывают: стоит вернуться, и Windows снимет программу, не дожидаясь главного потока. Пусть закончит сам, на это есть пять секунд
+	if _Kind<>CTRL_C_EVENT then Sleep(INFINITE);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function RunInWindow: Integer;

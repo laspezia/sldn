@@ -470,7 +470,7 @@ var
 	template: TzTemplate;
 begin
 	// Отстали или одни: найденное сейчас никто не примет
-	if FNode.IsAlone or (FNode.Sync.Leader<>nil)
+	if FNode.IsAlone or FNode.Sync.IsBusy
 	then
 		begin
 			FMiner.Pause;

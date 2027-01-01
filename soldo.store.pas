@@ -13,7 +13,7 @@
 //	coins		сумма и номер -> ключ, срок и блок, где монета появилась. Это книга монет (soldo.coins)
 //	spent		образы ключей потраченных монет. Одна таблица из одного столбца, а на ней держится запрет двойной траты
 //	shared		общие монеты
-//	about		сколько байтов blocks.data занято и с какой высоты действуют новые правила: у пробной сети она другая, и базы нельзя перепутать
+//	about		сколько байтов blocks.data занято, взяты ли блоки у sldd и с какой высоты действуют новые правила: у пробной сети она другая, и базы нельзя перепутать
 //
 // ОБРАТНЫЙ ХОД. Снять последний блок — значит прочесть его и убрать из таблиц то, что он принёс: его монеты, его образы, его платежи. Отдельной
 // записи «как было» не нужно: всё нужное есть в самом блоке.
@@ -24,8 +24,9 @@
 // ОБРЫВ ПИТАНИЯ. Изменения копятся и ложатся на диск вместе (Commit): сперва блоки, потом база. Оборвалось посередине — в blocks.data лежит лишний
 // хвост, о котором база не знает, и при запуске его отрезают. Для этого файл только растёт: писать поверх снятых блоков нельзя, пока база о них помнит.
 //
-// СТАРАЯ ЦЕПОЧКА. Если узлу дали папку C++-узла, блок, который лежит там байт в байт такой же, второй раз не пишется: в таблице blocks стоит место в том файле
-// (place = 1). Четырнадцать гигабайт дважды хранить незачем, а сам тот файл узел только читает.
+// ЦЕПОЧКА SLDD. Если узлу дали папку C++-узла, блок, который лежит там байт в байт такой же, второй раз не пишется: в таблице blocks стоит место в том файле
+// (place = 1). Четырнадцать гигабайт дважды хранить незачем, а сам тот файл узел только читает. Берёт он их оттуда один раз, soldo.adopt. Файл не наш, и случиться с ним может всякое,
+// поэтому у такого блока при каждом чтении сверяется хеш.
 //----------------------------------------------------------------------------------------------------------------------
 unit soldo.store;
 //----------------------------------------------------------------------------------------------------------------------
@@ -79,13 +80,15 @@ type
 	end;
 //----------------------------------------------------------------------------------------------------------------------
 	TzStore = class(TzBlockSource)
+	public const
+		BASE_NAME = 'node.db';
 	private
 		FFolder: string;
 		FBase: TzSqlite;
 		FFile: TFileStream;
 		FEnd: Int64;                           // конец blocks.data
 		FIsDirty: Boolean;                     // в blocks.data есть то, что ещё не на диске
-		FOld: TzChainFile;
+		FOld: TzBlockStream;
 		FBook: TzStoreBook;
 		FCount: UInt32;
 		FTxCount: UInt64;                      // платежей во всех блоках
@@ -105,8 +108,6 @@ type
 		procedure CheckLast;
 		procedure CheckNetwork;
 		procedure CountTxs(const _OnLog: TProc<string>);
-		function ReadBytes(_Height: UInt32): TBytes;
-		function IsInOld(const _Record: TzWriter; _Height: UInt32; out _Offset: UInt64): Boolean;
 	protected
 		function GetCount: UInt32; override;
 		function GetFolder: string; override;
@@ -145,7 +146,14 @@ type
 		property IsSpoiled: Boolean read GetIsSpoiled;
 		// Для проверок: устроить базе беду
 		property Base: TzSqlite read FBase;
-		property Old: TzChainFile read FOld;
+		// Файл блоков sldd; nil — его не дали
+		property Old: TzBlockStream read FOld;
+		// Взято из него ещё не всё
+		function IsOldWaiting: Boolean;
+		// Где в нём кончается последний взятый блок
+		function OldEnd: UInt64;
+		// Больше туда не ходить
+		procedure EndOld;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
@@ -159,7 +167,6 @@ uses
 	soldo.params;
 //----------------------------------------------------------------------------------------------------------------------
 const
-	BASE_NAME = 'node.db';
 	BLOCKS_NAME = 'blocks.data';
 	PLACE_OWN = 0;
 	PLACE_OLD = 1;
@@ -338,7 +345,7 @@ begin
 	FFolder:=_Folder;
 	FMarks:=TStack<UInt32>.Create;
 	TDirectory.CreateDirectory(_Folder);
-	if _OldFolder<>'' then FOld:=TzChainFile.Create(_OldFolder);
+	if _OldFolder<>'' then FOld:=TzBlockStream.Create(_OldFolder);
 	TakeFile;
 	FBase:=TzSqlite.Create(TPath.Combine(_Folder, BASE_NAME));
 	FBase.Exec(SETTINGS);
@@ -476,40 +483,63 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 // ПРОЧЕСТЬ
 //----------------------------------------------------------------------------------------------------------------------
-function TzStore.ReadBytes(_Height: UInt32): TBytes;
+function TzStore.ReadBlock(_Height: UInt32): TzStoredBlock;
 var
-	place, offset: Int64;
-	data: Pointer;
-	size: NativeInt;
+	place, size: Integer;
+	offset: Int64;
+	hash: TzHash;
+	data: TBytes;
+	r: TzReader;
 begin
 	if not FGetBlock.Bind(1, _Height).Step then raise Exception.CreateFmt(S_NO_BLOCK, [_Height, Int64(FCount)-1]);
+	FGetBlock.BlobTo(0, @hash, SizeOf(hash));
 	place:=FGetBlock.Int(1);
 	offset:=FGetBlock.Int(2);
-	SetLength(Result, FGetBlock.Int(3));
+	size:=FGetBlock.Int(3);
 	FGetBlock.Reset;
 	if place=PLACE_OWN
 	then
 		begin
+			SetLength(data, size);
 			FFile.Position:=offset;
-			FFile.ReadBuffer(Result[0], Length(Result));
+			FFile.ReadBuffer(data[0], size);
+			r:=TzReader.Create(data);
+			Result.Read(r);
 			Exit;
 		end;
 	if FOld=nil then raise Exception.Create(S_NO_OLD);
-	if _Height>=FOld.Count then raise EzBroken.CreateFmt(S_NOT_THERE, [_Height]);
-	if not FOld.IsLoaded(_Height) then FOld.Load(_Height, 1);
-	FOld.Raw(_Height, data, size);
-	if size<>Length(Result) then raise EzBroken.CreateFmt(S_NOT_THERE, [_Height]);
-	Move(data^, Result[0], size);
+	try
+		data:=FOld.ReadAt(UInt64(offset), size);
+		r:=TzReader.Create(data);
+		Result.Read(r);
+		if Result.Block.Hash=hash then Exit;
+	except
+		on EzBroken do ;
+		on EStreamError do ;
+	end;
+	raise EzBroken.CreateFmt(S_NOT_THERE, [_Height]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-function TzStore.ReadBlock(_Height: UInt32): TzStoredBlock;
-var
-	data: TBytes;
-	r: TzReader;
+// ЦЕПОЧКА SLDD
+//----------------------------------------------------------------------------------------------------------------------
+function TzStore.IsOldWaiting: Boolean;
 begin
-	data:=ReadBytes(_Height);
-	r:=TzReader.Create(data);
-	Result.Read(r);
+	Result:=(FOld<>nil) and (FBase.Scalar('select value from about where name=''adopted''', 0)=0);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzStore.OldEnd: UInt64;
+begin
+	Result:=UInt64(FBase.Scalar('select offset+bytes from blocks where place=1 order by height desc limit 1', 0));
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzStore.EndOld;
+begin
+	Write(
+		procedure
+		begin
+			FBase.Exec('insert or replace into about(name, value) values(''adopted'', 1)');
+		end);
+	Commit;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzStore.BlockHash(_Height: UInt32): TzHash;
@@ -591,21 +621,6 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 // ДОБАВИТЬ И СНЯТЬ
 //----------------------------------------------------------------------------------------------------------------------
-function TzStore.IsInOld(const _Record: TzWriter; _Height: UInt32; out _Offset: UInt64): Boolean;
-var
-	data: Pointer;
-	size: NativeInt;
-	bytes: UInt64;
-begin
-	_Offset:=0;
-	Result:=(FOld<>nil) and (_Height<FOld.Count);
-	if not Result then Exit;
-	if not FOld.IsLoaded(_Height) then FOld.Load(_Height, 1);
-	FOld.Raw(_Height, data, size);
-	FOld.Place(_Height, _Offset, bytes);
-	Result:=_Record.IsSame(data, size);
-end;
-//----------------------------------------------------------------------------------------------------------------------
 procedure TzStore.Push(const _Stored: TzStoredBlock; const _Hash: TzHash);
 begin
 	Write(
@@ -637,7 +652,12 @@ var
 begin
 	w.Clear;
 	_Stored.Write(w);
-	if IsInOld(w, FCount, offset) then place:=PLACE_OLD
+	if (FOld<>nil) and FOld.IsLast(w)
+	then
+		begin
+			place:=PLACE_OLD;
+			offset:=FOld.Offset;
+		end
 	else
 		begin
 			place:=PLACE_OWN;

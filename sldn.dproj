@@ -165,6 +165,7 @@
         <DCCReference Include="soldo.peers.pas"/>
         <DCCReference Include="soldo.messages.pas"/>
         <DCCReference Include="soldo.neighbour.pas"/>
+        <DCCReference Include="soldo.adopt.pas"/>
         <DCCReference Include="soldo.sync.pas"/>
         <DCCReference Include="soldo.node.pas"/>
         <DCCReference Include="sldn.net.pas"/>

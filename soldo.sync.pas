@@ -19,6 +19,9 @@
 // НОВЫЙ БЛОК. Сосед прислал только что найденный блок. Продолжил нашу цепочку — передаём дальше всем, кроме приславшего. Так блок обходит сеть
 // за секунды. Предыдущего не знаем — значит, отстали: догонять.
 //
+// ЦЕПОЧКА SLDD. Если узлу дали папку C++-узла, первым делом он берёт блоки оттуда (soldo.adopt), тоже по одному и между делом. Пока не взял, никого не догоняет: те же блоки пришли бы
+// по сети второй раз.
+//
 // ЧЕСТНОСТЬ. Число блоков сосед называет сам. Поверить можно не всякому: больше, чем вышло бы вдвое быстрее положенного, их быть не может.
 //----------------------------------------------------------------------------------------------------------------------
 unit soldo.sync;
@@ -32,6 +35,7 @@ uses
 	soldo.tx,
 	soldo.block,
 	soldo.chain,
+	soldo.adopt,
 	soldo.messages,
 	soldo.neighbour;
 //----------------------------------------------------------------------------------------------------------------------
@@ -47,6 +51,7 @@ type
 		FAR_BEHIND = 5000;                 // столько блоков — уже не хвост, а большая пачка: soldo.store, Hurry
 		MAX_ASKED = 1000;                  // честный узел просит 256
 		ADVICE_PAUSE = 600;
+		PROGRESS_PAUSE = 30;               // секунды между словами о том, сколько осталось
 		MAX_ANSWER = 90*1000*1000;         // посылку больше сотни мегабайт сосед не примет
 	private type
 		TArrived = record
@@ -59,6 +64,7 @@ type
 		FNeighbours: TzNeighbours;
 		FPart: TzPartProc;
 		FOnLog: TProc<string>;
+		FAdoption: TzAdoption;             // берём блоки у sldd; nil — нечего или уже взяли
 		// Погоня
 		FLeader: TzNeighbour;              // кого догоняем; nil — никого
 		FIsChainAsked: Boolean;            // ждём хешей
@@ -70,11 +76,14 @@ type
 		FArrivedSize: Int64;
 		FStartedFrom: UInt32;              // сколько блоков было у нас в начале погони
 		FAdvised: UInt64;                  // когда последний раз объясняли про другую ветку, секунды
+		FTold: UInt64;                     // когда последний раз говорили, сколько осталось, секунды
+		FToldAt: UInt32;                   //	и сколько блоков тогда было
 		procedure Log(const _Text: string);
 		function SparseChain: TArray<TzHash>;
 		class function ReadBlock(const _Bytes: TzBlockBytes; out _Block: TzBlock; out _Txs: TArray<TzTx>): Boolean; static;
 		procedure AskChain;
 		procedure AskMore;
+		procedure TellProgress;
 		procedure StopChase;
 		procedure OnRefused(_From: TzNeighbour);
 		procedure Relay(const _New: TzNewBlock; _Except: TzNeighbour);
@@ -108,6 +117,9 @@ type
 		// Одно и то же — всем соседям, кроме одного
 		procedure Tell(_Command: UInt32; const _Data: TBytes; _Except: TzNeighbour);
 		property Leader: TzNeighbour read FLeader;
+		function IsAdopting: Boolean;
+		// Цепочка ещё растёт рывком: своей или чужой новости к ней не приложить
+		function IsBusy: Boolean;
 		// Ждём ли мы ответа от того, кого догоняем
 		function IsWaiting: Boolean;
 	end;
@@ -129,10 +141,12 @@ begin
 	FOnLog:=_OnLog;
 	FAsked:=TQueue<TArray<TzHash>>.Create;
 	FArrived:=TQueue<TArrived>.Create;
+	if FChain.Store.IsOldWaiting then FAdoption:=TzAdoption.Create(FChain, _OnLog);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzSync.Destroy;
 begin
+	FAdoption.Free;
 	FArrived.Free;
 	FAsked.Free;
 	inherited;
@@ -141,6 +155,16 @@ end;
 procedure TzSync.Log(const _Text: string);
 begin
 	if Assigned(FOnLog) then FOnLog(_Text);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzSync.IsAdopting: Boolean;
+begin
+	Result:=FAdoption<>nil;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzSync.IsBusy: Boolean;
+begin
+	Result:=IsAdopting or (FLeader<>nil);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzSync.Tip: TzTip;
@@ -212,7 +236,18 @@ var
 	n: TzNeighbour;
 	ahead: TArray<TzNeighbour>;
 begin
-	if FLeader<>nil then Exit;
+	if IsAdopting
+	then
+		begin
+			FAdoption.TellProgress;
+			Exit;
+		end;
+	if FLeader<>nil
+	then
+		begin
+			TellProgress;
+			Exit;
+		end;
 	ahead:=nil;
 	for n in FNeighbours do
 		if n.IsIntroduced and not n.IsGone and not FChain.Has(n.Tip.Top) then ahead:=ahead+[n];
@@ -220,12 +255,33 @@ begin
 	// Наугад, а не у кого длиннее: самый длинный мог и соврать, и мы выбирали бы его снова и снова
 	FLeader:=ahead[Random(Length(ahead))];
 	FStartedFrom:=FChain.Tail.Height;
+	FTold:=FChain.Clock();
+	FToldAt:=FStartedFrom;
 	if FLeader.Tip.Count>UInt64(FChain.Tail.Height)+FAR_BEHIND then FChain.Store.Hurry(True);
 	Log(Format('%s has blocks we do not know: %u there, %u here', [FLeader.ToString, FLeader.Tip.Count, FChain.Tail.Height]));
 	AskChain;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Новому узлу догонять часы, и всё это время человеку должно быть видно, что он не завис
+procedure TzSync.TellProgress;
+var
+	time, all: UInt64;
+	height: UInt32;
+begin
+	time:=FChain.Clock();
+	if time<FTold then FTold:=time;            // часы перевели назад
+	if time<FTold+PROGRESS_PAUSE then Exit;
+	height:=FChain.Tail.Height;
+	all:=FLeader.Tip.Count;
+	if all<height then all:=height;
+	// На чужой ветке блоков не прибавляется, пока она не придёт вся: высоту сравнивать не с чем
+	Log(Format('%u of %u blocks, %d%%, %d a second', [height, all, UInt64(height)*100 div all, (Int64(height)-FToldAt) div Int64(time-FTold)]));
+	FTold:=time;
+	FToldAt:=height;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzSync.AskChain;
+
 var
 	ask: TzAskChain;
 begin
@@ -391,6 +447,17 @@ var
 	item: TArrived;
 	from: TzNeighbour;
 begin
+	if IsAdopting
+	then
+		begin
+			if not FAdoption.Step
+			then
+				begin
+					FreeAndNil(FAdoption);
+					HasNews:=True;
+				end;
+			Exit(True);
+		end;
 	Result:=FArrived.Count>0;
 	if not Result then Exit;
 	item:=FArrived.Dequeue;
@@ -458,7 +525,7 @@ begin
 	_From.Tip.Count:=new.Count;
 	_From.Tip.Top:=block.Hash;
 	// Кого-то догоняем — пусть подождёт: предыдущего мы, скорее всего, ещё не знаем. Конец его цепочки записан, и Look до него дойдёт
-	if FLeader<>nil then Exit;
+	if IsBusy then Exit;
 	case FChain.Take(block, txs) of
 		vdAdded, vdSwitched:
 			begin

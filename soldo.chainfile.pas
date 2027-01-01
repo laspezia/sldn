@@ -6,7 +6,8 @@
 // блокам, но тогда узел считал бы это заново при каждом запуске; а сверить посчитанное с записанным — лучшая проверка наших правил (soldo.walk).
 //
 // Где начинается блок, из самого файла не узнать, пока не прочтёшь все предыдущие. Для этого рядом idx.data: число блоков и длина каждого.
-// Новый узел (сборка 782 и дальше) вместо него держит базу LevelDB в папке index; её эта программа не читает.
+// Новый узел (сборка 782 и дальше) вместо него держит базу LevelDB в папке index; её эта программа не читает. Сам chain.data у обоих одинаков, поэтому взять из него блоки можно и
+// без указателя, если идти с начала и подряд: так их берёт наш узел (TzBlockStream). Показать блок с середины — только с idx.data (TzChainFile).
 //
 // Свою цепочку наш узел хранит в том же виде, но указатель у него — база (soldo.store). Показу и прогону всё равно, откуда блоки: оба — TzBlockSource.
 //
@@ -81,6 +82,39 @@ type
 		function ReadBlock(_Height: UInt32): TzStoredBlock; override;
 	end;
 //----------------------------------------------------------------------------------------------------------------------
+	// chain.data с начала до конца, блок за блоком. Назад — только на место, которое кто-то запомнил
+	TzBlockStream = class
+	private const
+		PORTION = 16*1024*1024;
+		MAX_BLOCK = 256*1024*1024;
+		// sldd, который ещё работает, может снять последние блоки и записать поверх другие, а мы запомнили бы место. Десять мегабайт — это тысяч десять блоков, две недели:
+		// так глубоко сеть не передумывает. Их пришлют соседи
+		LIVE_TAIL = 10*1000*1000;
+	private
+		FFolder: string;
+		FFile: TFileStream;
+		FLimit: UInt64;                // дальше не читаем
+		FBuffer: TBytes;
+		FStart: UInt64;                // с какого места файла эти байты
+		FFilled: NativeInt;            //	и сколько их
+		FNext: UInt64;                 // где начинается следующий блок
+		FOffset: UInt64;               // где лежит последний прочитанный
+		FSize: NativeInt;              //	и сколько занимает
+	public
+		constructor Create(const _Folder: string);
+		destructor Destroy; override;
+		procedure Seek(_Offset: UInt64);
+		// False — дальше брать нечего: кончился файл или там уже не блоки
+		function Next(out _Stored: TzStoredBlock): Boolean;
+		// Последний прочитанный записан точно так же
+		function IsLast(const _Record: TzWriter): Boolean;
+		function ReadAt(_Offset: UInt64; _Size: Integer): TBytes;
+		property Folder: string read FFolder;
+		property Offset: UInt64 read FOffset;
+		property Position: UInt64 read FNext;
+		property Limit: UInt64 read FLimit;
+	end;
+//----------------------------------------------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
 implementation
 //----------------------------------------------------------------------------------------------------------------------
@@ -95,8 +129,8 @@ const
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
 	S_NoChain = 'There is no %s in the folder "%s"';
-	S_NoIndex = 'There is no %s in the folder "%s". A node of build 782 or newer keeps the places of the blocks in the folder "index", '
-		+'this program cannot read it yet: give it a chain of an older node';
+	S_NoIndex = 'There is no %s in the folder "%s": sldd of build 782 or newer keeps the places of the blocks in another way. This command needs a chain of its own or that of an older sldd; '
+		+'a node that is started with this folder takes the blocks from it by itself';
 	S_BadIndex = 'The file %s is damaged: it promises more than there is';
 	S_NoBlock = 'There is no block %d, the last one is %d';
 	S_LeftOver = 'Bytes are left after the block %d';
@@ -254,6 +288,91 @@ begin
 	r:=TzReader.Create(data, size);
 	Result.Read(r);
 	if not r.IsEnd then raise EzBroken.CreateFmt(S_LeftOver, [_Height]);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// TzBlockStream
+//----------------------------------------------------------------------------------------------------------------------
+constructor TzBlockStream.Create(const _Folder: string);
+var
+	name: string;
+begin
+	inherited Create;
+	FFolder:=_Folder;
+	name:=TPath.Combine(_Folder, CHAIN_NAME);
+	if not TFile.Exists(name) then raise Exception.CreateFmt(S_NoChain, [CHAIN_NAME, _Folder]);
+	FFile:=TFileStream.Create(name, fmOpenRead or fmShareDenyNone);
+	FLimit:=UInt64(FFile.Size);
+	if TFile.Exists(TPath.Combine(_Folder, INDEX_NAME)) then Exit;     // прежний sldd: за этой папкой давно никого нет
+	if FLimit>LIVE_TAIL then Dec(FLimit, LIVE_TAIL) else FLimit:=0;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+destructor TzBlockStream.Destroy;
+begin
+	FFile.Free;
+	inherited;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+procedure TzBlockStream.Seek(_Offset: UInt64);
+begin
+	FNext:=_Offset;
+	FSize:=0;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Где кончается блок, видно только когда он прочтён. Не читается — может быть, в памяти лежит лишь его начало: взять кусок, который начинается с него, потом вдвое больше. И если
+// целый он так и не нашёлся, то дальше в файле что-то другое
+function TzBlockStream.Next(out _Stored: TzStoredBlock): Boolean;
+var
+	r: TzReader;
+	portion_: NativeInt;
+	isFromHere: Boolean;
+begin
+	// прежний блок сейчас, может быть, уйдёт из памяти, и сравнивать с ним больше нельзя
+	FSize:=0;
+	portion_:=PORTION;
+	isFromHere:=False;
+	while FNext<FLimit do
+		begin
+			if (FNext>=FStart) and (FNext<FStart+UInt64(FFilled))
+			then
+				try
+					r:=TzReader.Create(@FBuffer[FNext-FStart], FFilled-NativeInt(FNext-FStart));
+					_Stored.Read(r);
+					FOffset:=FNext;
+					FSize:=r.Position;
+					Inc(FNext, FSize);
+					Exit(True);
+				except
+					on EzBroken do ;
+				end;
+			if isFromHere
+			then
+				begin
+					if (FStart+UInt64(FFilled)>=FLimit) or (portion_>=MAX_BLOCK) then Exit(False);
+					portion_:=portion_*2;
+				end;
+			isFromHere:=True;
+			FStart:=FNext;
+			FFilled:=portion_;
+			if UInt64(FFilled)>FLimit-FNext then FFilled:=NativeInt(FLimit-FNext);
+			if Length(FBuffer)<FFilled then SetLength(FBuffer, FFilled);
+			FFile.Position:=Int64(FStart);
+			FFile.ReadBuffer(FBuffer[0], FFilled);
+		end;
+	Result:=False;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzBlockStream.IsLast(const _Record: TzWriter): Boolean;
+begin
+	if FSize=0 then Exit(False);
+	Assert(FOffset>=FStart);
+	Result:=_Record.IsSame(@FBuffer[FOffset-FStart], FSize);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzBlockStream.ReadAt(_Offset: UInt64; _Size: Integer): TBytes;
+begin
+	SetLength(Result, _Size);
+	FFile.Position:=Int64(_Offset);
+	FFile.ReadBuffer(Result[0], _Size);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 end.

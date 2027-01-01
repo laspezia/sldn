@@ -1,7 +1,8 @@
 ﻿//----------------------------------------------------------------------------------------------------------------------
 // sldn — узел монеты Soldo (SLD) на Delphi: чтобы его можно было прочесть и понять
 //----------------------------------------------------------------------------------------------------------------------
-//   sldn                       - команды с приглашения, список - help
+//   sldn                       - узел: своя цепочка, сеть и команды с приглашения, список - help
+//   sldn offline               - только приглашение, без сети: посмотреть цепочку
 //   sldn block <height>        - показать блок
 //   sldn tx <height> <number>  - показать платёж
 //   sldn list <from> [count]   - блоки списком
@@ -63,6 +64,7 @@ uses
 	soldo.peers in 'soldo.peers.pas',
 	soldo.messages in 'soldo.messages.pas',
 	soldo.neighbour in 'soldo.neighbour.pas',
+	soldo.adopt in 'soldo.adopt.pas',
 	soldo.sync in 'soldo.sync.pas',
 	soldo.node in 'soldo.node.pas',
 	soldo.rpc in 'soldo.rpc.pas',
@@ -110,9 +112,14 @@ begin
 			else
 				begin
 					console:=TzNodeConsole.Create(settings);
-					if words=nil then console.RunPrompt else ExitCode:=console.RunOnce(words);
-					// «sldn net» — включить сеть и остаться
-					if console.IsNetOn then console.RunPrompt;
+					if words=nil then console.RunPrompt(True)
+					else if (Length(words)=1) and SameText(words[0], 'offline') then console.RunPrompt(False)
+					else
+						begin
+							ExitCode:=console.RunOnce(words);
+							// «sldn net» — то же, что без слов, только неудача кончает программу
+							if console.IsNetOn then console.RunPrompt(False);
+						end;
 				end;
 		except
 			on e: Exception do

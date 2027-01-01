@@ -365,7 +365,7 @@ begin
 		end;
 	Dial;
 	FSync.Look;
-	if FSetup.IsLoneForbidden then CheckLoneliness;
+	if FSetup.IsLoneForbidden and not FSync.IsAdopting then CheckLoneliness;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNode.Work: Boolean;
@@ -557,7 +557,7 @@ var
 	offer: TzOffer;
 begin
 	new:=TzNewTxs.Read(_Data);
-	if FSync.Leader<>nil then Exit;
+	if FSync.IsBusy then Exit;
 	good.Txs:=nil;
 	for bytes in new.Txs do
 		begin

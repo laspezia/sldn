@@ -71,6 +71,7 @@ uses
 	soldo.report in '..\soldo.report.pas',
 	soldo.walk in '..\soldo.walk.pas',
 	soldo.neighbour in '..\soldo.neighbour.pas',
+	soldo.adopt in '..\soldo.adopt.pas',
 	soldo.sync in '..\soldo.sync.pas',
 	soldo.node in '..\soldo.node.pas',
 	soldo.show in '..\soldo.show.pas',
@@ -5217,7 +5218,8 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure StartChains;
 const
-	OTHERS: array[0..11, 0..1] of string = (
+	OTHERS: array[0..12, 0..1] of string = (
+		('adopt', 'the blocks of sldd'),
 		('disk', 'a disk that fails'),
 		('town', 'a town of nodes'),
 		('crash', 'a node killed at any moment'),
@@ -5537,6 +5539,214 @@ begin
 	Check((stopped[0]>=8) and (stopped[1]>=8) and (stopped[2]=1), Format('the disk has failed %d, %d and %d times', [stopped[0], stopped[1], stopped[2]]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Блоки прямо из chain.data у sldd: со снятыми блоками посередине, с обрывом, с чужим хвостом и с порчей
+procedure TestAdoption;
+const
+	TAIL = 10*1000*1000;                   // столько с конца у работающего sldd не берут
+var
+	lab: TzLab;
+	blocks, side: TArray<TzLabBlock>;
+	block: TzLabBlock;
+	chain, other: TzChain;
+	theirs, said: string;
+	note: TProc<string>;
+	whole, head: TBytes;
+	w: TzWriter;
+	i, steps, all: Integer;
+	height: UInt32;
+	isRight: Boolean;
+	neighbours: TzNeighbours;
+	sync: TzSync;
+	f: TFileStream;
+	//------------------------------------------------------------------------------------------------------------------
+	procedure Save(const _Data: TBytes; _IsOldKind: Boolean);
+	begin
+		if TDirectory.Exists(theirs) then TDirectory.Delete(theirs, True);
+		TDirectory.CreateDirectory(theirs);
+		TFile.WriteAllBytes(TPath.Combine(theirs, 'chain.data'), _Data);
+		if _IsOldKind then TFile.WriteAllText(TPath.Combine(theirs, 'idx.data'), '');
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+	function Open(const _Name: string; _IsNew: Boolean = True): TzChain;
+	var
+		folder: string;
+	begin
+		folder:=TPath.Combine(LabFolder, _Name);
+		if _IsNew and TDirectory.Exists(folder) then TDirectory.Delete(folder, True);
+		Result:=TzChain.Create(TzStore.Create(folder, theirs));
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+	// Сколько шагов сделано
+	function Adopt(_Chain: TzChain; _Most: Integer = 1000000): Integer;
+	var
+		adoption: TzAdoption;
+	begin
+		Result:=0;
+		said:='';
+		adoption:=TzAdoption.Create(_Chain, note);
+		try
+			while (Result<_Most) and adoption.Step do Inc(Result);
+		finally
+			adoption.Free;
+		end;
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+	function Record_(_Chain: TzChain; _Height: UInt32): TBytes;
+	begin
+		w.Clear;
+		_Chain.Store.ReadBlock(_Height).Write(w);
+		Result:=w.ToBytes;
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+	function OwnBytes(_Chain: TzChain): Int64;
+	begin
+		_Chain.Store.Commit;
+		Result:=_Chain.Store.Base.Scalar('select value from about where name=''end''');
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+begin
+	note:=
+		procedure(_Text: string)
+		begin
+			said:=said+_Text+#10;
+		end;
+	theirs:=TPath.Combine(LabFolder, 'theirs');
+	lab:=TzLab.Create(78);
+	try
+		blocks:=[lab.Blocks[0]];
+		block:=blocks[0];
+		ForkHeight:=40;
+		ForgetCheckpoints;
+		for i:=1 to 50 do
+			begin
+				block:=lab.Make(block, 200, 2*Ord(i>25), nil, lfNone);
+				blocks:=blocks+[block];
+			end;
+		side:=nil;
+		block:=blocks[30];
+		for i:=1 to 2 do
+			begin
+				block:=lab.Make(block, 200, 1, nil, lfNone);
+				side:=side+[block];
+			end;
+
+		// так этот файл вырос бы у sldd: тридцать блоков, два, которые потом сняли, и все остальные
+		chain:=OpenLab(40, 'adopt-source');
+		whole:=Record_(chain, 0);
+		for i:=1 to 30 do
+			begin
+				chain.Take(blocks[i].Block, blocks[i].Txs);
+				whole:=whole+Record_(chain, i);
+			end;
+		for i:=0 to High(side) do
+			begin
+				chain.Take(side[i].Block, side[i].Txs);
+				whole:=whole+Record_(chain, 31+i);
+			end;
+		chain.RollBack(30);
+		for i:=31 to High(blocks) do
+			begin
+				if i=High(blocks)-2 then head:=Copy(whole);
+				chain.Take(blocks[i].Block, blocks[i].Txs);
+				whole:=whole+Record_(chain, i);
+			end;
+		all:=Length(blocks)+Length(side);
+
+		Save(whole, True);
+		other:=Open('adopt');
+		Check(other.Store.IsOldWaiting, 'there are blocks to take');
+		steps:=Adopt(other);
+		Check((steps=all) and (other.Tail.Hash=chain.Tail.Hash), Format('the chain of sldd is taken, %d records', [steps]));
+		Check(not other.Store.IsOldWaiting and said.Contains('blocks have been taken'), 'it is done once');
+		// свой только первый блок: его программа знает и так
+		Check(OwnBytes(other)=Length(Record_(chain, 0)), 'and nothing is written for the second time');
+		CheckSameAsFresh(other, 'adopt');
+		CloseLab(other);
+
+		// обрыв после каждого блока, в том числе посреди снятых
+		isRight:=True;
+		for i in [1, 15, 30, 31, 32, 33, 34, 35, all-1] do
+			begin
+				other:=Open('adopt-stop');
+				Adopt(other, i);
+				other.Store.Commit;
+				height:=other.Tail.Height;
+				other.Store.Free;
+				other.Free;
+				other:=Open('adopt-stop', False);
+				isRight:=isRight and other.Store.IsOldWaiting and (other.Tail.Height=height);
+				steps:=Adopt(other);
+				isRight:=isRight and (other.Tail.Hash=chain.Tail.Hash) and (steps<=all-i+4);
+				if i=32 then CheckSameAsFresh(other, 'adopt-stop');
+				other.Store.Free;
+				other.Free;
+			end;
+		Check(isRight, 'interrupted after any block, it goes on from there');
+
+		// sldd ещё работает: последние десять мегабайт не наши, хотя в них лежат такие же блоки. Конец выпадает посередине блока
+		Save(whole+RndBytes(TAIL-(Length(whole)-Length(head))+100), False);
+		other:=Open('adopt-live');
+		Adopt(other);
+		Check(other.Tail.Hash=blocks[High(blocks)-3].Hash, 'the end of a living file is left alone');
+		for i:=High(blocks)-2 to High(blocks) do other.Take(blocks[i].Block, blocks[i].Txs);
+		Check((other.Tail.Hash=chain.Tail.Hash) and not other.Store.IsSpoiled and (OwnBytes(other)=Length(Record_(chain, 0))+Length(whole)-Length(head)), 'and comes from the others, these blocks are written here');
+		CheckSameAsFresh(other, 'adopt-live');
+		CloseLab(other);
+		Save(whole, False);
+		other:=Open('adopt-live');
+		Check((Adopt(other)=0) and (other.Tail.Height=1) and not other.Store.IsOldWaiting, 'a small one is left alone all');
+		CloseLab(other);
+
+		// дальше в файле мусор; дальше в файле блок, которому здесь не место
+		Save(head+RndBytes(5000), True);
+		other:=Open('adopt-rubbish');
+		Adopt(other);
+		Check((other.Tail.Hash=blocks[High(blocks)-3].Hash) and not other.Store.IsOldWaiting, 'rubbish ends it, what has been taken stays');
+		CloseLab(other);
+		Save(head+Record_(chain, High(blocks)-1), True);
+		other:=Open('adopt-rubbish');
+		Adopt(other);
+		Check((other.Tail.Hash=blocks[High(blocks)-3].Hash) and said.Contains('previous one is not known'), 'so does a block out of place');
+		CloseLab(other);
+
+		// файл испортился потом: такой блок узел не отдаёт за настоящий
+		Save(whole, True);
+		other:=Open('adopt-spoiled');
+		Adopt(other);
+		f:=TFileStream.Create(TPath.Combine(theirs, 'chain.data'), fmOpenReadWrite or fmShareDenyNone);
+		f.Position:=other.Store.Base.Scalar('select offset+bytes/2 from blocks where height=20 and place=1');
+		f.WriteData(Byte(whole[f.Position] xor 1));
+		f.Free;
+		isRight:=False;
+		try
+			other.Store.ReadBlock(20);
+		except
+			on EzBroken do isRight:=True;
+		end;
+		Check(isRight and (other.Store.ReadBlock(19).Block.Hash=blocks[19].Hash), 'a block that has changed there is noticed');
+		CloseLab(other);
+
+		// узел делает это сам, и пока не кончил, за чужими блоками не идёт
+		Save(whole, True);
+		other:=Open('adopt-node');
+		neighbours:=TzNeighbours.Create;
+		sync:=TzSync.Create(other, neighbours, nil, note);
+		Check(sync.IsBusy and sync.IsAdopting, 'a node begins with them');
+		steps:=0;
+		while sync.Work do Inc(steps);
+		Check((steps=all+1) and not sync.IsBusy and sync.HasNews and (other.Tail.Hash=chain.Tail.Hash), 'takes them by itself and has news for the others');
+		sync.Free;
+		sync:=TzSync.Create(other, neighbours, nil, note);
+		Check(not sync.IsBusy, 'and does not do it again');
+		sync.Free;
+		neighbours.Free;
+		CloseLab(other);
+		CloseLab(chain);
+	finally
+		lab.Free;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TestLog;
 var
 	log: TzNodeLog;
@@ -5603,7 +5813,7 @@ begin
 		// а раскомментированный целиком — читается и знаком программе весь
 		Open(TzSettings.Template.Replace(#10';', #10).Replace(#10' ', #10';'));
 		Check(not settings.IsNew and (settings.Unknown=nil), 'every name in it is known '+string.Join(', ', settings.Unknown));
-		Check((settings.Text('node', 'folder')='D:\Soldo\node1') and (settings.Text('chain', 'folder')='D:\Soldo\old') and settings.Flag('net', 'testnet') and (settings.Text('service', 'name')='sldn2'),
+		Check((settings.Text('node', 'folder')='D:\Soldo\node1') and (settings.Text('chain', 'folder')='D:\Soldo\sldd') and settings.Flag('net', 'testnet') and (settings.Text('service', 'name')='sldn2'),
 			'and every one works');
 		addresses:=settings.Addresses('net', 'listen');
 		Check((Length(addresses)=1) and (addresses[0].ToString='127.0.0.1:33711'), 'a port alone is a port of this computer');
@@ -5656,7 +5866,7 @@ end;
 // Новый файл настроек там, где уже есть sldd.conf: узел обязан встать на те же порты и к тем же соседям, что и C++-узел
 procedure TestConf;
 var
-	folder, name: string;
+	folder, name, before: string;
 	settings: TzSettings;
 	addresses: TArray<TzPeerAddress>;
 	words: TArray<string>;
@@ -5704,6 +5914,16 @@ begin
 		settings:=nil;
 		settings:=TzSettings.Create(name);
 		Check(not settings.IsNew and (settings.Conf='') and (settings.Left=nil) and (settings.Text('net', 'listen')='[::1]:33721'), 'it is read only once');
+
+		// цепочка sldd там уже есть: блоки — оттуда
+		TFile.WriteAllText(TPath.Combine(folder, 'chain.data'), '');
+		// короткий путь: в полном бывает «#», а за ним в sldd.conf — примечание
+		before:=GetCurrentDir;
+		SetCurrentDir(LabFolder);
+		Open('data-dir = conf');
+		SetCurrentDir(before);
+		Check((settings.Text('node', 'folder')=folder+'\sldn') and (settings.Text('chain', 'folder')=folder), 'the chain that is there already is used: '+settings.Text('chain', 'folder'));
+		TFile.Delete(TPath.Combine(folder, 'chain.data'));
 
 		// sldd, которому ничего не сказали, работает на обычных портах — и этот тоже
 		Open('# data-dir = D:\Soldo'#13#10'#public = true'#13#10#13#10'mining-threads = 0');
@@ -6110,6 +6330,12 @@ begin
 		begin
 			SetPriorityClass(GetCurrentProcess, IDLE_PRIORITY_CLASS);
 			Writeln(StoreDigest(ParamStr(2), True));
+			Exit;
+		end;
+	if ParamStr(1)='adopt'
+	then
+		begin
+			TestAdoption;
 			Exit;
 		end;
 	if ParamStr(1)='disk'

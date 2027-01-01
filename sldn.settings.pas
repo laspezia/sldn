@@ -28,7 +28,7 @@ type
 	TzSettings = class
 	public const
 		OPTION = '--config-file';
-		CHAIN = 'chain';                   // цепочка C++-узла, только чтение
+		CHAIN = 'chain';                   // папка C++-узла, только чтение
 		NODE = 'node';                     // своя
 		NET = 'net';                       // какая сеть и с кем соединяться
 		RPC = 'rpc';                       // ответы кошелькам
@@ -42,9 +42,11 @@ type
 	private const
 		KEYS: array[0..18] of TKey = (
 			(Section: NODE; Name: 'folder'; Sample: 'D:\Soldo\node1';
-				Help: 'Where this node keeps its chain: a folder of its own, empty at first. Two nodes cannot share it'),
-			(Section: CHAIN; Name: 'folder'; Sample: 'D:\Soldo\old';
-				Help: 'A chain of sldd older than build 782, with chain.data and idx.data. It is only read, so several nodes may use one.|A node that has begun with it needs it for ever'),
+				Help: 'Where this node keeps its chain: a folder of its own, empty at first. Two nodes cannot share it.|'+
+				'The whole chain takes about 20 GB, and with the blocks of sldd, see [chain], about 4'),
+			(Section: CHAIN; Name: 'folder'; Sample: 'D:\Soldo\sldd';
+				Help: 'The folder of sldd, the one with chain.data. A new node takes the blocks from it, not from the network, and does not write them for the second time.|'+
+				'It is only read, sldd may work meanwhile, and several nodes may use one. A node that has begun with it needs it for ever'),
 			(Section: NET; Name: 'listen'; Sample: '33711';
 				Help: 'The port for other nodes: a number, or an address with a port. Several are divided by commas. Empty: nobody can come to this node.|'+
 				'Every node on one computer needs a port of its own'),
