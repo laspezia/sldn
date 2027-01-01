@@ -73,6 +73,7 @@ uses
 	sldn.names in 'sldn.names.pas',
 	sldn.conf in 'sldn.conf.pas',
 	sldn.settings in 'sldn.settings.pas',
+	sldn.firewall in 'sldn.firewall.pas',
 	sldn.console in 'sldn.console.pas',
 	sldn.service in 'sldn.service.pas';
 //----------------------------------------------------------------------------------------------------------------------
@@ -93,6 +94,8 @@ var
 	code: Integer;
 	oldCP: UINT;
 begin
+	// вторая копия программы: её запустила первая, только чтобы написать правило брандмауэра
+	if IsGateHelper(code) then Halt(code);
 	oldCP:=GetConsoleOutputCP;
 	SetConsoleOutputCP(CP_UTF8);
 	SetTextCodePage(Output, CP_UTF8);

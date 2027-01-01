@@ -18,6 +18,7 @@ uses
 	soldo.address,
 	soldo.rpc,
 	sldn.settings,
+	sldn.firewall,
 	sldn.http,
 	sldn.net;
 //----------------------------------------------------------------------------------------------------------------------
@@ -64,6 +65,7 @@ type
 		procedure ShowPeers;
 		procedure ShowPool;
 		procedure StartMining;
+		function ListenAt: TArray<TzPeerAddress>;
 		procedure OpenDoor;
 		procedure PrintSettings;
 		procedure CloseNet;
@@ -101,6 +103,8 @@ type
 		property OnLine: TProc<string> read FOnLine write FOnLine;
 		function NodeFolder: string;
 		function OldFolder: string;
+		// Порты, в которые приходят с других компьютеров. В настройках сказано брандмауэр не трогать — пусто
+		function Gates: TArray<TzGatePort>;
 		// Всё открывается при первой надобности, папки — из ini
 		property Old: TzChainFile read GetOld;
 		property Node: TzChain read GetNode;
@@ -206,7 +210,7 @@ resourcestring
 	S_USAGE_MINE = 'mine <address> [threads], mine off';
 	S_NOT_ADDRESS = 'It is not an address of Soldo: %s';
 	S_MINE_STARTED = 'Mining for %s, %d threads';
-	S_HELLO = 'sldn, a Soldo node being written in Delphi. It reads the chain, checks it, keeps its own and talks to the nodes of this computer only';
+	S_HELLO = 'sldn, a Soldo node written in Delphi. It keeps the chain, checks it and talks to other nodes';
 //----------------------------------------------------------------------------------------------------------------------
 const
 	KEY_FOLDER = 'folder';
@@ -636,6 +640,45 @@ begin
 	for name in FSettings.Unknown do PrintLine(Format(S_UNKNOWN_SETTING, [name]));
 end;
 //----------------------------------------------------------------------------------------------------------------------
+// Одно число — порт для всех. Пробной сети чужие ни к чему, пока их не назвали
+function TzNodeConsole.ListenAt: TArray<TzPeerAddress>;
+begin
+	Result:=FSettings.Addresses(FSettings.NET, KEY_LISTEN, not IsTest);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNodeConsole.Gates: TArray<TzGatePort>;
+var
+	gates_: TArray<TzGatePort>;
+
+	procedure Add(const _Addresses: TArray<TzPeerAddress>; _IsForWallets: Boolean);
+	var
+		address: TzPeerAddress;
+		gate: TzGatePort;
+		isKnown: Boolean;
+	begin
+		for address in _Addresses do
+			begin
+				if address.IsLoopback then Continue;
+				isKnown:=False;
+				for gate in gates_ do isKnown:=isKnown or (gate.Number=address.Port);
+				if isKnown then Continue;      // 0.0.0.0 и [::] — одна дверь
+				gate.Number:=address.Port;
+				gate.IsLeftToHands:=_IsForWallets;
+				gates_:=gates_+[gate];
+			end;
+	end;
+
+begin
+	gates_:=nil;
+	if not FSettings.Flag(FSettings.NET, 'nofirewall')
+	then
+		begin
+			Add(ListenAt, False);
+			Add(FSettings.Addresses(FSettings.RPC, KEY_LISTEN), True);
+		end;
+	Result:=gates_;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzNodeConsole.OpenNet;
 var
 	setup: TzNodeSetup;
@@ -647,16 +690,13 @@ var
 begin
 	Node;                                      // открыть
 	setup:=TzNodeSetup.Usual;
-	// Одно число — порт для всех, если узлу вообще можно говорить с чужими. Пробной сети чужие ни к чему, пока их не назвали
-	listen_:=FSettings.Addresses(FSettings.NET, KEY_LISTEN, TzNet.IsWorldOpen and not IsTest);
+	listen_:=ListenAt;
 	SetLength(names, 3);
 	names[0]:=FSettings.Places(FSettings.NET, 'friends', setup.Friends);
 	names[1]:=FSettings.Places(FSettings.NET, 'only', setup.Only);
 	names[2]:=FSettings.Places(FSettings.NET, 'seeds', setup.Seeds);
 	setup.IsOnly:=(setup.Only<>nil) or (names[1]<>nil);
-	for address in setup.Friends+setup.Only+setup.Seeds do TzNet.CheckAllowed(address);
-	// в закрытом мире посевные узлы недостижимы, и спрашивать о них незачем
-	if TzNet.IsWorldOpen and not IsTest then
+	if not IsTest then
 		for name in SEED_NODES do names[2]:=names[2]+[name];
 	setup.LoneFile:=TPath.Combine(FStore.Folder, LONE_NAME);
 	if listen_<>nil then setup.Port:=listen_[0].Port;
@@ -668,6 +708,8 @@ begin
 	if IsTest then PrintLine(S_NET_TEST);
 	for address in listen_ do PrintLine(Format(S_NET_LISTENS, [address.ToString]));
 	if listen_=nil then PrintLine(S_NET_DEAF);
+	// раньше, чем откроется первый сокет: иначе Windows успеет показать своё окно
+	OpenGates(Gates, PrintLine);
 	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine, names);
 	FNet.OnTrouble:=
 		procedure
@@ -693,7 +735,6 @@ begin
 	setup:=Default(TzHttpSetup);
 	setup.Listen:=FSettings.Addresses(FSettings.RPC, KEY_LISTEN);
 	if setup.Listen=nil then Exit;
-	for address in setup.Listen do TzNet.CheckAllowed(address);
 	setup.User:=FSettings.Text(FSettings.RPC, 'user');
 	setup.Password:=FSettings.Text(FSettings.RPC, 'password');
 	setup.Origin:=FSettings.Text(FSettings.RPC, 'origin');

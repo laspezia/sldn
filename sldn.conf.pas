@@ -143,6 +143,7 @@ begin
 	Tell(TzSettings.NET, 'seeds', Said('seed-node'));
 	if Said('p2p-external-port')<>'0' then Tell(TzSettings.NET, 'outside', Said('p2p-external-port'));
 	if IsOn('hide-my-port') then Tell(TzSettings.NET, 'hide', '1');
+	if IsOn('no-firewall-rule') then Tell(TzSettings.NET, 'nofirewall', '1');
 	if IsOn('testnet') then Tell(TzSettings.NET, 'testnet', '1');
 
 	// без адреса sldd пускает кошельки только со своего компьютера; одно число у sldn значит то же

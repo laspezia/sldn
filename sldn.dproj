@@ -172,6 +172,7 @@
         <DCCReference Include="sldn.names.pas"/>
         <DCCReference Include="sldn.conf.pas"/>
         <DCCReference Include="sldn.settings.pas"/>
+        <DCCReference Include="sldn.firewall.pas"/>
         <DCCReference Include="sldn.console.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

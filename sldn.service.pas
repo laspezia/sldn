@@ -38,6 +38,7 @@ uses
 	System.SysUtils,
 	System.IOUtils,
 	sldn.console,
+	sldn.firewall,
 	sldn.log,
 	z.u.exec,
 	z.u.winsvc;
@@ -258,8 +259,8 @@ begin
 	if (state<>svcNotInstalled) and not SameText(path, CommandLine) then raise Exception.CreateFmt(S_FOREIGN, [ServiceName, path]);
 end;
 //----------------------------------------------------------------------------------------------------------------------
-// Папки узла — из настроек
-procedure Folders(out _Node, _Old: string);
+// Папки узла и его порты — из настроек
+procedure Places(out _Node, _Old: string; out _Gates: TArray<TzGatePort>);
 var
 	console: TzNodeConsole;
 begin
@@ -267,6 +268,7 @@ begin
 	try
 		_Node:=console.NodeFolder;
 		_Old:=console.OldFolder;
+		_Gates:=console.Gates;
 	finally
 		console.Free;
 	end;
@@ -275,8 +277,9 @@ end;
 procedure Install;
 var
 	folder, old, title: string;
+	gates: TArray<TzGatePort>;
 begin
-	Folders(folder, old);
+	Places(folder, old, gates);
 	if folder='' then raise Exception.Create(S_NO_NODE);
 	TDirectory.CreateDirectory(folder);
 	title:='';
@@ -289,6 +292,12 @@ begin
 	Allow(old, 'RX');
 	Allow(Settings.FileName, 'R');
 	Allow(ParamStr(0), 'RX');
+	// сама служба прав на это не имеет, а окна, в котором Windows могла бы спросить, у неё нет
+	OpenGates(gates,
+		procedure(_Line: string)
+		begin
+			Writeln(_Line);
+		end);
 	CheckCode(ServiceName, SvcStart(ServiceName, WAIT_MS));
 	Writeln(Format(S_LOG, [TPath.Combine(folder, 'log')]));
 end;
@@ -297,9 +306,11 @@ end;
 procedure Remove;
 var
 	folder, old: string;
+	gates: TArray<TzGatePort>;
 begin
 	CheckCode(ServiceName, SvcStop(ServiceName, STOP_MS));
-	Folders(folder, old);
+	Places(folder, old, gates);
+	ShutGates(gates);
 	Forbid(folder);
 	Forbid(old);
 	Forbid(Settings.FileName);

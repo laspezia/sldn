@@ -13,9 +13,6 @@
 //
 // НАПОР. Сосед шлёт быстрее, чем мы судим: читающий поток останавливается, пока узел не разберёт прочитанное, и дальше соседа придержит сам TCP. Сосед не
 // читает, что мы ему шлём: очередь растёт до 128 МБ, и провод рвётся.
-//
-// ТОЛЬКО ЭТА МАШИНА. Пока узел учится говорить, в настоящей сети он соединяется лишь с 127.0.0.1 и ::1, и слушает только там же. Это не настройка, а число в программе
-// (IS_WORLD_OPEN): в живую сеть нельзя выйти опечаткой в ini. Пробной сети это не касается: у неё другое имя, и с настоящей она не заговорит.
 //----------------------------------------------------------------------------------------------------------------------
 unit sldn.net;
 //----------------------------------------------------------------------------------------------------------------------
@@ -72,7 +69,6 @@ type
 //----------------------------------------------------------------------------------------------------------------------
 	TzNet = class(TzPhone)
 	private const
-		IS_WORLD_OPEN = False;             // в живую сеть — когда программа будет к ней готова
 		CALL_MS = 5000;
 		TICK_MS = 1000;
 		TEMPLATE_MS = 5000;                // раз в столько майнер получает свежую заготовку
@@ -94,7 +90,6 @@ type
 		FOnLog: TProc<string>;
 		FOnTrouble: TProc;
 		FNames: IzNames;
-		FIsWarned: Boolean;
 		FGiven: TzNodeSetup;               // адреса, названные в настройках прямо
 		FFound: array[0..2] of TArray<TzPeerAddress>;        // и найденные за именами
 		procedure TakeNames(_Group: Integer; const _Addresses: TArray<TzPeerAddress>);
@@ -115,11 +110,6 @@ type
 		// Прощается со всеми и ждёт свои потоки
 		destructor Destroy; override;
 		procedure Call(const _Address: TzPeerAddress; _Aim: TzAim); override;
-		// Можно ли с этим адресом иметь дело: и звонить туда, и принимать там гостей или кошельки. Нельзя — исключение
-		class procedure CheckAllowed(const _Address: TzPeerAddress); static;
-		class function IsAllowed(const _Address: TzPeerAddress): Boolean; static;
-		// Можно ли говорить не только с этой машиной
-		class function IsWorldOpen: Boolean; static;
 		// Выполнить в потоке узла и дождаться. Так к цепочке обращаются все остальные, например консоль
 		procedure InNode(const _What: TProc);
 		// Добывать на этот адрес; только внутри InNode. Прежняя добыча, если была, кончается
@@ -141,7 +131,6 @@ uses
 	z.net.endpoint;
 //----------------------------------------------------------------------------------------------------------------------
 resourcestring
-	S_CLOSED_WORLD = 'This node is not for the live network yet: only 127.0.0.1 and [::1], not %s';
 	S_NO_LISTEN = 'Cannot listen on %s. If the port is taken, write another one into the settings: [net] listen=';
 //----------------------------------------------------------------------------------------------------------------------
 const
@@ -292,7 +281,6 @@ begin
 	FWires:=TList<TzNetWire>.Create;
 	for address in _Listen do
 		begin
-			CheckAllowed(address);
 			if not zTcpListen(address.ToEndpoint, sockets, error)
 			then
 				begin
@@ -347,21 +335,6 @@ begin
 	inherited;
 end;
 //----------------------------------------------------------------------------------------------------------------------
-class function TzNet.IsWorldOpen: Boolean;
-begin
-	Result:=IS_WORLD_OPEN or IsTestNetwork;
-end;
-//----------------------------------------------------------------------------------------------------------------------
-class function TzNet.IsAllowed(const _Address: TzPeerAddress): Boolean;
-begin
-	Result:=IsWorldOpen or _Address.IsLoopback;
-end;
-//----------------------------------------------------------------------------------------------------------------------
-class procedure TzNet.CheckAllowed(const _Address: TzPeerAddress);
-begin
-	if not IsAllowed(_Address) then raise Exception.CreateFmt(S_CLOSED_WORLD, [_Address.ToString]);
-end;
-//----------------------------------------------------------------------------------------------------------------------
 // Поток справочника принёс адреса одного из списков. Дальше — в потоке узла
 procedure TzNet.TakeNames(_Group: Integer; const _Addresses: TArray<TzPeerAddress>);
 var
@@ -370,20 +343,8 @@ begin
 	addresses:=_Addresses;
 	Post(
 		procedure
-		var
-			address: TzPeerAddress;
-			good: TArray<TzPeerAddress>;
 		begin
-			good:=nil;
-			for address in addresses do
-				if IsAllowed(address) then good:=good+[address]
-				else if not FIsWarned and Assigned(FOnLog)
-				then
-					begin
-						FIsWarned:=True;           // имена спрашивают снова и снова, а сказать довольно раз
-						FOnLog(Format(S_CLOSED_WORLD, [address.ToString]));
-					end;
-			FFound[_Group]:=good;
+			FFound[_Group]:=addresses;
 			FNode.Learn(FGiven.Friends+FFound[0], FGiven.Only+FFound[1], FGiven.Seeds+FFound[2]);
 		end);
 end;
@@ -588,16 +549,6 @@ var
 begin
 	address:=_Address;
 	aim:=_Aim;
-	if not IsAllowed(address)
-	then
-		begin
-			Post(
-				procedure
-				begin
-					FNode.Failed(address, aim);
-				end);
-			Exit;
-		end;
 	zSpawn(
 		procedure
 		var

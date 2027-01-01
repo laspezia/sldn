@@ -40,7 +40,7 @@ type
 			Section, Name, Sample, Help: string;
 		end;
 	private const
-		KEYS: array[0..17] of TKey = (
+		KEYS: array[0..18] of TKey = (
 			(Section: NODE; Name: 'folder'; Sample: 'D:\Soldo\node1';
 				Help: 'Where this node keeps its chain: a folder of its own, empty at first. Two nodes cannot share it'),
 			(Section: CHAIN; Name: 'folder'; Sample: 'D:\Soldo\old';
@@ -58,6 +58,8 @@ type
 				Help: 'The port that is open on the router, if it is not the one in listen'),
 			(Section: NET; Name: 'hide'; Sample: '1';
 				Help: 'Do not tell other nodes how to reach this one'),
+			(Section: NET; Name: 'nofirewall'; Sample: '1';
+				Help: 'Do not open the port in the Windows firewall, and the port for wallets if other computers may come to it'),
 			(Section: NET; Name: 'testnet'; Sample: '1';
 				Help: 'The test network: a chain of its own and rules of its own. It needs another folder in [node]'),
 			(Section: RPC; Name: 'listen'; Sample: '33712';

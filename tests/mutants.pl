@@ -138,6 +138,7 @@ my @m=(
 ['store: папку берут двое','soldo.store.pas','if (probe=INVALID_HANDLE_VALUE) and (GetLastError=ERROR_SHARING_VIOLATION) then','if False then'],
 ['settings: опечатка в имени','sldn.settings.pas','if not isKnown then Result:=Result+','if False then Result:=Result+'],
 ['settings: одно число','sldn.settings.pas',"place:='127.0.0.1:'+word_",'place:=word_'],
+['firewall: промежуток портов','sldn.firewall.pas','(first<=_Port) and (_Port<=last)','(first=_Port)'],
 ['conf: примечание в строке','sldn.conf.pas','if at>0 then SetLength(line.Name, at-1);',''],
 ['conf: папка та же, что у sldd','sldn.conf.pas','+OWN_FOLDER;',';'],
 ['conf: обычные порты забыты','sldn.conf.pas',"IfThen(_Port<>'', _Port, _Usual)",'_Port'],
@@ -164,7 +165,7 @@ for my $i ($from .. $to) {
 	my ($name, $file, $was, $now, $which) = @{$m[$i]};
 	my $dir = "/t/SoldoD/mut/$i";
 	my $win = "T:\\SoldoD\\mut\\$i";
-	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.conf.pas $project/sldn.names.pas $project/sldn.log.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
+	system("rm -rf $dir; mkdir -p $dir/tests $dir/dcu; cp $project/soldo.*.pas $project/sldn.settings.pas $project/sldn.conf.pas $project/sldn.firewall.pas $project/sldn.names.pas $project/sldn.log.pas $project/sldn.net.pas $project/sldn.http.pas $project/sldn.miner.pas $dir/; cp $project/tests/soldotest.dpr $project/tests/soldolab.pas $project/tests/soldotown.pas $dir/tests/");
 
 	open(my $h, '<:raw', "$dir/$file") or die "$file: $!";
 	my $text = <$h>;
