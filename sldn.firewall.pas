@@ -228,7 +228,7 @@ begin
 			else _OnLog(Told(tnWarning, 'net', Format(S_SHUT, [Listed(shut)])));
 		except
 			// узел проживёт и без правила
-			on e: Exception do _OnLog(Told(tnWarning, 'net', Format(S_TROUBLE, [Listed(shut), e.Message])));
+			on e: Exception do _OnLog(Told(tnError, 'net', Format(S_TROUBLE, [Listed(shut), e.Message])));
 		end;
 	finally
 		CoUninitialize;

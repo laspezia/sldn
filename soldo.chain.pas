@@ -410,7 +410,7 @@ begin
 	if not isCheckpoint and (fresh.Work<=FTail.Work)
 	then
 		begin
-			Log(tnQuiet, Format('A block of a branch, height %u of %u, work %u against %u', [fresh.Height, FTail.Height-1, fresh.Work, FTail.Work]));
+			Log(tnBranch, Format('A block of a branch, height %s of %s, work %s against %s', [NumberToStr(fresh.Height), NumberToStr(FTail.Height-1), NumberToStr(fresh.Work), NumberToStr(FTail.Work)]));
 			Tell(FOnReturned, _Txs);
 			Exit(vdBranch);
 		end;
@@ -485,7 +485,7 @@ var
 	hashes: TArray<TzHash>;
 begin
 	split:=_Branch[0].Height;
-	Log(tnWarning, Format('Another branch from the height %u has more work, going over to it: %d blocks for ours %d', [split, Length(_Branch), FTail.Height-split]));
+	Log(tnBranch, Format('Another branch from the height %s has more work, going over to it: %d blocks for ours %d', [NumberToStr(split), Length(_Branch), FTail.Height-split]));
 	CheckPaymentsKept(_Branch);
 
 	hashes:=nil;
@@ -511,11 +511,12 @@ begin
 				FStore.Return;
 				// негодный блок и всё, что на нём стоит
 				for k:=i to High(hashes) do FBranches.Remove(hashes[k]);
-				Log(tnWarning, 'The branch is refused: '+e.Message);
+				Log(tnError, 'The branch is refused: '+e.Message);
 				raise;
 			end;
 	end;
 	FStore.Keep;
+	Log(tnGood, Format('The other branch is the main one now, %s blocks', [NumberToStr(FTail.Height)]));
 	taken:=nil;
 	for i:=0 to High(_Branch) do taken:=taken+_Branch[i].Txs;
 	for i:=0 to High(hashes) do FBranches.Remove(hashes[i]);

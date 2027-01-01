@@ -388,7 +388,7 @@ begin
 	else
 		begin
 			leader:=FLeader;
-			if FChain.Tail.Height>FStartedFrom+FAR then tone:=tnPlain else tone:=tnQuiet;
+			if FChain.Tail.Height>FStartedFrom+FAR then tone:=tnGood else tone:=tnQuiet;
 			Log(tone, 'sync', Format('Caught up with %s, %s blocks here', [leader.ToString, NumberToStr(FChain.Tail.Height)]));
 			StopChase;
 			if Assigned(OnCaughtUp) then OnCaughtUp(leader);

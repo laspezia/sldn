@@ -654,7 +654,7 @@ begin
 	then
 		begin
 			Inc(FOwnBlocks);
-			Log(tnGood, 'block', Format('A new block of our own, %s: %s SLD', [NumberToStr(FChain.Tail.Height-1), MoneyToStr(_Block.Miner.OutputSum)]));
+			Log(tnOwn, 'block', Format('A new block of our own, %s: %s SLD', [NumberToStr(FChain.Tail.Height-1), MoneyToStr(_Block.Miner.OutputSum)]));
 			FSync.Publish(_Block, txs);
 		end
 	else if Result=vdRefused then Log(tnError, 'block', 'Our own block is refused: '+FChain.Reason);

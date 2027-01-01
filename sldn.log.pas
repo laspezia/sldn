@@ -41,7 +41,7 @@ uses
 //----------------------------------------------------------------------------------------------------------------------
 const
 	NAME_FORMAT = 'yyyy-mm-dd';
-	MARKS: array[TzTone] of string = ('', 'step', 'ok', '', 'WARN', 'ERROR', '', '');
+	MARKS: array[TzTone] of string = ('', 'step', 'ok', '', 'WARN', 'ERROR', 'ok', 'branch', '', '', '', '', '');
 //----------------------------------------------------------------------------------------------------------------------
 constructor TzNodeLog.Create(const _Folder: string; _IsEcho: Boolean; _Days: Integer);
 begin

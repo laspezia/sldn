@@ -235,7 +235,8 @@ resourcestring
 	S_NOT_MINING = 'Not mining, "mine <address> [threads]" begins';
 	S_USAGE_MINE = 'mine <address> [threads], mine off';
 	S_NOT_ADDRESS = 'It is not an address of Soldo: %s';
-	S_MINE_STARTED = 'Mining for %s, %d threads';
+	S_MINE_STARTED = 'Mining for %s, threads: %d';
+	S_MINE_STOPPED = 'Mining is stopped';
 	S_HELLO = 'a node of Soldo written in Delphi';
 	S_STARTS = '%s, starts';
 	S_STATE = 'state';
@@ -259,8 +260,10 @@ resourcestring
 	S_DIFFICULTY = 'difficulty';
 	S_COINS = 'all coins';
 	S_USAGE_STAT = 'stat, or stat <height>, or stat <hash>';
-	S_CONNECTS_HEAD = '  way  alive           height  state                node              address';
-	S_CONNECTS_LINE = '  %s  %-9s  %10s  %-19s  %-16s  %s';
+	S_CONNECTS_HEAD = '  way  alive      height      state                node              address';
+	S_CONNECTS_LINE = '  %s  %-9s  %-10s  ';
+	S_CONNECTS_STATE = '%-19s  ';
+	S_CONNECTS_END = '%-16s  %s';
 	S_IN = 'in ';
 	S_OUT = 'out';
 	S_SAME = 'the same chain';
@@ -796,7 +799,7 @@ procedure TzNodeConsole.ShowConnects;
 var
 	n: TzNeighbour;
 	way, state: string;
-	tone: TzTone;
+	tone, stateTone: TzTone;
 	here: UInt64;
 begin
 	if FNet=nil then raise Exception.Create(S_NET_OFF);
@@ -806,33 +809,40 @@ begin
 		begin
 			// позвонили проверить адрес и сейчас простимся
 			if n.IsGone or (n.Aim<>aimTalk) then Continue;
-			if n.IsGuest then way:=S_IN else way:=S_OUT;
+			if n.IsGuest
+			then
+				begin
+					way:=S_IN;
+					tone:=tnIn;
+				end
+			else
+				begin
+					way:=S_OUT;
+					tone:=tnOut;
+				end;
+			stateTone:=tone;                   // цвет тот же, пока с соседом всё обычно
 			if not n.IsIntroduced
 			then
 				begin
 					state:=S_STRANGER;
-					tone:=tnQuiet;
+					stateTone:=tnQuiet;
 				end
 			else if n=FNet.Node.Sync.Leader
 			then
 				begin
 					state:=S_GIVES;
-					tone:=tnWarning;
+					stateTone:=tnWarning;
 				end
-			else if n.Tip.Top=FNode.Tail.Hash
-			then
-				begin
-					state:=S_SAME;
-					tone:=tnGood;
-				end
+			else if n.Tip.Top=FNode.Tail.Hash then state:=S_SAME
 			else
 				begin
 					if n.Tip.Count>here then state:=Format(S_AHEAD, [NumberToStr(n.Tip.Count-here)])
 					else if n.Tip.Count<here then state:=Format(S_BEHIND, [NumberToStr(here-n.Tip.Count)])
 					else state:=S_OTHER_TIP;
-					tone:=tnPlain;
+					stateTone:=tnWarning;
 				end;
-			SayLine(Toned(tone, Format(S_CONNECTS_LINE, [way, SpanToText((GetTickCount64-n.Opened) div 1000), NumberToStr(n.Tip.Count), state, IntToHex(n.Id, 16), n.Address.ToString])));
+			SayLine(Toned(tone, Format(S_CONNECTS_LINE, [way, SpanToText((GetTickCount64-n.Opened) div 1000), NumberToStr(n.Tip.Count)]))+Toned(stateTone, Format(S_CONNECTS_STATE, [state]))
+				+Toned(tone, Format(S_CONNECTS_END, [IntToHex(n.Id, 16), n.Address.ToString])));
 		end;
 	if FNet.Node.Neighbours.Count=0 then SayLine(Toned(tnWarning, S_NOBODY));
 end;
@@ -913,11 +923,11 @@ var
 begin
 	if FSettings.Conf<>'' then PrintLine(Told(tnStep, 'node', Format(S_SETTINGS_TAKEN, [FSettings.FileName, FSettings.Conf])))
 	else if FSettings.IsNew then PrintLine(Told(tnWarning, 'node', Format(S_SETTINGS_MADE, [FSettings.FileName])))
-	else PrintLine(Told(tnPlain, 'node', Format(S_SETTINGS, [FSettings.FileName])));
+	else PrintLine(Told(tnStep, 'node', Format(S_SETTINGS, [FSettings.FileName])));
 	if FSettings.Left<>nil then PrintLine(Told(tnWarning, 'node', Format(S_SETTINGS_LEFT, [string.Join(', ', FSettings.Left)])));
 	for name in FSettings.Unknown do PrintLine(Told(tnWarning, 'node', Format(S_UNKNOWN_SETTING, [name])));
 	name:=FSettings.Text(FSettings.NODE, KEY_FOLDER);
-	if IsTheirFolder(name) then PrintLine(Told(tnPlain, 'chain', Format(S_THEIR_FOLDER, [name, NodeFolder])));
+	if IsTheirFolder(name) then PrintLine(Told(tnStep, 'chain', Format(S_THEIR_FOLDER, [name, NodeFolder])));
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNodeConsole.NewLog(_IsEcho: Boolean): TzNodeLog;
@@ -1015,11 +1025,11 @@ begin
 	if outside<>'' then setup.Port:=port;
 	if FSettings.Flag(FSettings.NET, 'hide') then setup.Port:=0;
 	if IsTest then PrintLine(Told(tnWarning, 'net', S_NET_TEST));
-	for address in listen_ do PrintLine(Told(tnGood, 'net', Format(S_NET_LISTENS, [address.ToString])));
 	if listen_=nil then PrintLine(Told(tnWarning, 'net', S_NET_DEAF));
 	// раньше, чем откроется первый сокет: иначе Windows успеет показать своё окно
 	OpenGates(Gates, PrintLine);
 	FNet:=TzNet.Create(FNode, setup, listen_, FStore.Folder, PrintLine, names);
+	for address in listen_ do PrintLine(Told(tnGood, 'net', Format(S_NET_LISTENS, [address.ToString])));
 	FNet.OnTrouble:=
 		procedure
 		begin
@@ -1134,6 +1144,7 @@ begin
 	if SameText(_Words[1], 'off')
 	then
 		begin
+			if FNet.Miner<>nil then PrintLine(Told(tnStep, 'mine', S_MINE_STOPPED));
 			FNet.StopMining;
 			Exit;
 		end;

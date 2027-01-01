@@ -56,7 +56,7 @@ public static class Screen {
 	public static void Break() { GenerateConsoleCtrlEvent(0, 0); }
 	// закрытие касается всех, кто в окне, поэтому сначала выйти самим
 	public static void Close() { IntPtr window = GetConsoleWindow(); Leave(); PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero); }
-	// цвет первой буквы этих слов: 7 — обычный, 8 — серый, 10 — зелёный, 12 — красный, 14 — жёлтый, 15 — белый. Берётся последнее место, где они есть
+	// цвет первой буквы этих слов: 7 — обычный, 3 — голубой, 8 — серый, 9 — синий, 10 — зелёный, 11 — бирюзовый, 12 — красный, 13 — фиолетовый, 14 — жёлтый. Берётся последнее место, где они есть
 	public static int Colour(string what) {
 		Info info; if (!GetConsoleScreenBufferInfo(output, out info)) return -1;
 		StringBuilder text = new StringBuilder(info.w + 1); short[] one = new short[1]; int done;
@@ -121,7 +121,7 @@ try {
 	Test-That ((Wait-For "Listening on 127\.0\.0\.1:$($Port + 10)") -and (Wait-For "Wallets are answered on 127\.0\.0\.1:$($Port + 11)")) 'the network is on, wallets are answered'
 	[Screen]::Type("mine $Miner 1`r")
 	Test-That ((Wait-For 'A new block of our own, 4' 60) -and (Wait-For '(?m)^>\s*\z')) 'it mines, and what it tells does not wipe the prompt away'
-	Test-That ([Screen]::Colour('A new block of our own') -eq 10 -and [Screen]::Colour('Listening on') -eq 10 -and [Screen]::Colour('It is the test') -eq 14 -and [Screen]::Colour('Settings:') -eq 7) 'what is done is green, what has to be looked at is yellow'
+	Test-That ([Screen]::Colour('A new block of our own') -eq 13 -and [Screen]::Colour('Listening on') -eq 10 -and [Screen]::Colour('It is the test') -eq 14 -and [Screen]::Colour('Settings:') -eq 3) 'a step is light blue, what has come off is green, a block of our own is violet, what is worth a look is yellow'
 	[Screen]::Type("mine off`r"); [Screen]::Type("status`r")
 	Test-That (Wait-For 'payments wait\s+0') 'it answers commands meanwhile'
 	[Screen]::Type("connects`r")
@@ -152,10 +152,21 @@ try {
 	[Screen]::Close()
 	Test-That ($script:p.WaitForExit(15000) -and (Get-Log 'node1') -match 'The node has stopped\s*\z') 'and without a prompt too'
 
+	# в окне — первый узел, а второй приходит к нему гостем
+	$guest = Start-Process $Sldn -ArgumentList '--config-file', "$Dir\n2.ini", 'run' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$Dir\n2.out"
+	[void]$started.Add($guest)
+	Start-Node 'n1'
+	[void](Wait-For 'came to us'); [Screen]::Type("connects`r")
+	Test-That ((Wait-For 'in   \d') -and [Screen]::Colour('in   ') -eq 11) 'who has come by himself is of another colour'
+	[Screen]::Type("exit`r"); [void](Test-Gone)
+	$guest.Kill(); [void]$guest.WaitForExit(5000)
+
 	$first = Start-Process $Sldn -ArgumentList '--config-file', "$Dir\n1.ini", 'run' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$Dir\n1.out"
 	[void]$started.Add($first)
 	Start-Node 'n2'
 	Test-That ((Wait-For 'Caught up with 127\.0\.0\.1' 30) -and (Wait-For '(?m)^>\s*\z')) 'another node finds the first one and takes its chain by itself'
+	[Screen]::Type("connects`r")
+	Test-That ((Wait-For 'out  \d') -and [Screen]::Colour('out  ') -eq 10) 'than who has been called'
 	[Screen]::Type("net off`r")
 	Test-That (Wait-For 'The node stops') 'the network can be switched off'
 	[Screen]::Type("net`r")
