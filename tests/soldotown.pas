@@ -4,6 +4,9 @@
 // Дом — узел со своей цепочкой. Вместо сокетов — провода в памяти, вместо часов — счётчик, который прыгает сразу к следующему событию: пять минут молчания проходят
 // мгновенно. Всё повторяется от запуска к запуску, поэтому найденную поломку можно найти ещё раз.
 //
+// У каждого дома своя высота перехода (Fork): так в городе живут рядом новые программы и старая, которая о переходе не слышала. В программе это одна переменная на всех, поэтому, пока
+// думает дом, в ней стоит его высота (Act).
+//
 // Байты приходят не так, как отправлены, а разрезанные где попало: в настоящей сети так и будет.
 //----------------------------------------------------------------------------------------------------------------------
 unit soldotown;
@@ -58,6 +61,7 @@ type
 		Side: Integer;                     // провода есть только между домами одной стороны
 		IsDeaf: Boolean;                   // за NAT: сам звонит, а до него не дозвониться
 		IsBurnt: Boolean;
+		Fork: UInt32;                      // с какой высоты для него действуют новые правила
 		Log: string;
 		destructor Destroy; override;
 		function Friends: Integer;
@@ -81,6 +85,7 @@ type
 		FHouses: TObjectList<TzHouse>;
 		function Rnd(_Limit: UInt64): UInt64;
 		procedure After(_Delay: UInt64; const _What: TProc);
+		class procedure Act(_House: TzHouse; const _What: TProc); static;
 		function At(const _Address: TzPeerAddress): TzHouse;
 		function Lay(_House: TzHouse; const _Address: TzPeerAddress; _IsGuest: Boolean): TzTownWire;
 		procedure Deliver(_To: TzTownWire; const _Data: TBytes);
@@ -88,9 +93,10 @@ type
 		procedure Cut(_Wire: TzTownWire);
 		procedure Step(_Until: UInt64);
 	public
+		Place: TzPeerAddress;              // где строить следующий дом; пусто — на новом месте
 		constructor Create(const _Folder: string; _Seed: UInt64);
 		destructor Destroy; override;
-		// Новый узел с пустой цепочкой. _Friends — кого он знает с самого начала
+		// Новый узел с пустой цепочкой. _Friends — кого он знает с самого начала. Высота перехода — та, что сейчас в ForkHeight
 		function Build(const _Friends: TArray<TzHouse>; const _Setup: TzNodeSetup): TzHouse;
 		// Дом сгорел: провода оборваны, адрес молчит
 		procedure Burn(_House: TzHouse);
@@ -109,7 +115,8 @@ type
 implementation
 //----------------------------------------------------------------------------------------------------------------------
 uses
-	System.IOUtils;
+	System.IOUtils,
+	soldo.params;
 //----------------------------------------------------------------------------------------------------------------------
 // TzTownWire
 //----------------------------------------------------------------------------------------------------------------------
@@ -206,14 +213,34 @@ begin
 	FEvents.Insert(i, event);
 end;
 //----------------------------------------------------------------------------------------------------------------------
+class procedure TzTown.Act(_House: TzHouse; const _What: TProc);
+var
+	was: UInt32;
+begin
+	was:=ForkHeight;
+	ForkHeight:=_House.Fork;
+	try
+		_What();
+	finally
+		ForkHeight:=was;
+	end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TzTown.Deliver(_To: TzTownWire; const _Data: TBytes);
 begin
 	After(DELAY,
 		procedure
 		begin
 			if _To.FIsCut then Exit;
+			// гостя не пустили, а он, ещё не зная этого, уже говорит
+			if (_To.FHouse<>nil) and (_To.FNeighbour=nil) then Exit;
 			if _To.FHouse=nil then _To.Heard:=_To.Heard+_Data
-			else _To.FHouse.Node.Received(_To.FNeighbour, _Data);
+			else
+				Act(_To.FHouse,
+					procedure
+					begin
+						_To.FHouse.Node.Received(_To.FNeighbour, _Data);
+					end);
 		end);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -287,7 +314,10 @@ begin
 	house.FTown:=Self;
 	house.FPhone:=TzTownPhone.Create;
 	house.FPhone.FHouse:=house;
+	house.Fork:=ForkHeight;
 	house.Address:=TzPeerAddress.FromV4(80, 1, Byte(FHouses.Count div 250), Byte(1+FHouses.Count mod 250), 33711);
+	if not Place.IsNone then house.Address:=Place;
+	Place:=Default(TzPeerAddress);
 	note:=
 		procedure(_Line: string)
 		begin
@@ -343,10 +373,19 @@ var
 	what: TProc;
 	i: Integer;
 	isBusy: Boolean;
+	think: TProc;
 begin
 	isBusy:=False;
+	think:=
+		procedure
+		begin
+			if house.Node.Work then isBusy:=True;
+		end;
 	for i:=0 to FHouses.Count-1 do
-		if not FHouses[i].IsBurnt and FHouses[i].Node.Work then isBusy:=True;
+		begin
+			house:=FHouses[i];
+			if not house.IsBurnt then Act(house, think);
+		end;
 	next:=FTicked+1000;
 	if (FEvents.Count>0) and (FEvents[0].Time<next) then next:=FEvents[0].Time;
 	// суд над блоком тоже занимает время
@@ -364,7 +403,7 @@ begin
 	for i:=0 to FHouses.Count-1 do
 		begin
 			house:=FHouses[i];
-			if not house.IsBurnt then house.Node.Tick;
+			if not house.IsBurnt then Act(house, house.Node.Tick);
 		end;
 end;
 //----------------------------------------------------------------------------------------------------------------------

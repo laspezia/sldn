@@ -51,6 +51,7 @@ type
 		FAR_BEHIND = 5000;                 // столько блоков — уже не хвост, а большая пачка: soldo.store, Hurry
 		MAX_ASKED = 1000;                  // честный узел просит 256
 		ADVICE_PAUSE = 600;
+		ADVICE_OLD_PAUSE = 3600;
 		PROGRESS_PAUSE = 30;               // секунды между словами о том, сколько осталось
 		MAX_ANSWER = 90*1000*1000;         // посылку больше сотни мегабайт сосед не примет
 	private type
@@ -76,6 +77,7 @@ type
 		FArrivedSize: Int64;
 		FStartedFrom: UInt32;              // сколько блоков было у нас в начале погони
 		FAdvised: UInt64;                  // когда последний раз объясняли про другую ветку, секунды
+		FAdvisedOld: UInt64;               //	и про старую программу
 		FTold: UInt64;                     // когда последний раз говорили, сколько осталось, секунды
 		FToldAt: UInt32;                   //	и сколько блоков тогда было
 		procedure Log(const _Text: string);
@@ -474,7 +476,20 @@ end;
 // Блок негоден. Чаще всего виноват приславший, но не всегда: ветка, на которую поздно переходить, могла вырасти честно
 procedure TzSync.OnRefused(_From: TzNeighbour);
 begin
-	if FChain.IsOtherBranch
+	if FChain.IsOfOldRules
+	then
+		begin
+			// Их может быть много, и стучатся они без конца, а сказать хозяину довольно раз в час
+			if FChain.Clock()>=FAdvisedOld+ADVICE_OLD_PAUSE
+			then
+				begin
+					FAdvisedOld:=FChain.Clock();
+					Log(Format('%s is an old program: it goes on by the rules before the block %u. Its blocks and those of others like it are not taken. This node is all right, '
+						+'that one has to be renewed', [_From.ToString, ForkHeight]));
+				end;
+			FPart(_From, 'it goes by the rules before the fork', paOldRules);
+		end
+	else if FChain.IsOtherBranch
 	then
 		begin
 			// Длинное объяснение — раз в десять минут: соседей на той ветке может быть много

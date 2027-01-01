@@ -24,6 +24,7 @@
 // в очереди: называем хеши своих, а он присылает недостающие. Пока сами отстаём, платежей не берём: монет, которые они тратят, мы можем ещё не знать.
 //
 // ПРОЩАНИЕ. Молчит двенадцать минут, не представился за полминуты, прислал негодное. За негодное с его адресом десять минут не говорим.
+// Старую программу, которая после перехода идёт по прежним правилам, помним не по адресу, а по номеру: на той же машине часто стоит и новая.
 //----------------------------------------------------------------------------------------------------------------------
 unit soldo.node;
 //----------------------------------------------------------------------------------------------------------------------
@@ -112,6 +113,7 @@ type
 		FPings: TDictionary<TzPeerAddress, UInt64>;
 		FFailures: TDictionary<TzPeerAddress, TFailure>;
 		FBans: TDictionary<TzPeerAddress, UInt64>;           // до какой минуты
+		FOldOnes: TDictionary<UInt64, UInt64>;               // старые программы, по номеру узла: до какой минуты не говорить
 		FCompared: UInt64;
 		procedure Log(const _Text: string);
 		function Now_: UInt64;
@@ -129,6 +131,7 @@ type
 		procedure Fail(const _Address: TzPeerAddress; _Count: Integer);
 		function IsWaiting(const _Address: TzPeerAddress): Boolean;
 		function IsBanned(const _Address: TzPeerAddress): Boolean;
+		function IsOldOne(_Id: UInt64): Boolean;
 		function IsUsed(const _Peer: TzPeer): Boolean;
 		function OwnCount: Integer;
 		function Refusal(const _Guest: TzPeerAddress): string;
@@ -221,12 +224,14 @@ begin
 	FPings:=TDictionary<TzPeerAddress, UInt64>.Create;
 	FFailures:=TDictionary<TzPeerAddress, TFailure>.Create;
 	FBans:=TDictionary<TzPeerAddress, UInt64>.Create;
+	FOldOnes:=TDictionary<UInt64, UInt64>.Create;
 	FCompared:=Now_;
 	FCleaned:=FCompared;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 destructor TzNode.Destroy;
 begin
+	FOldOnes.Free;
 	FBans.Free;
 	FFailures.Free;
 	FPings.Free;
@@ -440,6 +445,13 @@ begin
 			Part(_From, 'it is of another network', paQuiet);
 			Exit;
 		end;
+	// Она приходит снова и снова, и каждый раз мы взялись бы догонять цепочку, которую не возьмём. Молча: в журнале о ней уже сказано
+	if IsOldOne(hello.Card.Id)
+	then
+		begin
+			Part(_From, '', paQuiet);
+			Exit;
+		end;
 	if not FSync.IsCountPossible(hello.Tip.Count) then raise EzBroken.CreateFmt('it cannot have %u blocks', [hello.Tip.Count]);
 	_From.Id:=hello.Card.Id;
 	_From.Version:=hello.Card.Version;
@@ -475,6 +487,12 @@ begin
 		begin
 			FBook.Forget(_From.Address);
 			Part(_From, 'it is this node itself', paQuiet);
+			Exit;
+		end;
+	if IsOldOne(hello.Card.Id)
+	then
+		begin
+			Part(_From, '', paOtherBranch);
 			Exit;
 		end;
 	Hear(hello.Peers, hello.Card.Time, _From.Address);
@@ -735,8 +753,14 @@ begin
 			if FBans.Count>=REMEMBERED then FBans.Clear;
 			FBans.AddOrSetValue(host, Now_+BAN);
 		end;
+	if _Parting=paOldRules
+	then
+		begin
+			if FOldOnes.Count>=REMEMBERED then FOldOnes.Clear;
+			FOldOnes.AddOrSetValue(_Neighbour.Id, Now_+BAN);
+		end;
 	if _Neighbour.IsGuest or (_Neighbour.Aim<>aimTalk) then Exit;
-	if _Parting=paOtherBranch then Fail(_Neighbour.Address, 8)
+	if _Parting in [paOtherBranch, paOldRules] then Fail(_Neighbour.Address, 8)
 	else if not _Neighbour.IsIntroduced then Fail(_Neighbour.Address, 1);
 end;
 //----------------------------------------------------------------------------------------------------------------------
@@ -798,6 +822,14 @@ begin
 	host.Port:=0;
 	Result:=FBans.TryGetValue(host, until_) and (until_>Now_);
 	if not Result then FBans.Remove(host);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function TzNode.IsOldOne(_Id: UInt64): Boolean;
+var
+	until_: UInt64;
+begin
+	Result:=FOldOnes.TryGetValue(_Id, until_) and (until_>Now_);
+	if not Result then FOldOnes.Remove(_Id);
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TzNode.Refusal(const _Guest: TzPeerAddress): string;

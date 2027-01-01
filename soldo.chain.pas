@@ -69,6 +69,7 @@ type
 		FBranches: TObjectDictionary<TzHash, TzBranchBlock>;
 		FReason: string;
 		FIsOtherBranch: Boolean;
+		FIsOfOldRules: Boolean;
 		FOnLog: TProc<string>;
 		FClock: TFunc<UInt64>;
 		FOnTaken, FOnReturned: TProc<TArray<TzTx>>;
@@ -93,6 +94,8 @@ type
 		function RollBack(_Height: UInt32): UInt32;
 		property Reason: string read FReason;
 		property IsOtherBranch: Boolean read FIsOtherBranch;
+		// Негодный блок сделан по правилам, которые были до перехода: прислала его старая программа
+		property IsOfOldRules: Boolean read FIsOfOldRules;
 		// Знаем ли мы такой блок — в главной цепочке или в ветках
 		function Has(const _Hash: TzHash): Boolean;
 		// Блок по хешу: из цепочки или из ветки
@@ -254,6 +257,7 @@ var
 begin
 	FReason:='';
 	FIsOtherBranch:=False;
+	FIsOfOldRules:=False;
 	hash:=_Block.Hash;
 	if Has(hash) then Exit(vdKnown);
 	FJudge.Now:=FClock();
@@ -273,6 +277,7 @@ begin
 			begin
 				FReason:=e.Message;
 				FIsOtherBranch:=e is EzOtherBranch;
+				FIsOfOldRules:=IsForked(_Block.Height) and (_Block.Major=OldBlockVersion(_Block.Height));
 				Result:=vdRefused;
 			end;
 	end;

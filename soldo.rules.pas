@@ -20,6 +20,8 @@ uses
 //----------------------------------------------------------------------------------------------------------------------
 // Какой версии должен быть блок на этой высоте. Версия — не выбор майнера: по ней узнают, по каким правилам читать
 function BlockVersion(_Height: UInt32): Byte;
+// Какой она была бы без перехода: её и поставит программа, которая о нём не знает
+function OldBlockVersion(_Height: UInt32): Byte;
 // Обычный платёж
 function TxFault(const _Tx: TzTx): string;
 // Платёж майнера: вид, срок, выходы. Верна ли сумма, решает награда (soldo.money)
@@ -50,8 +52,12 @@ uses
 //----------------------------------------------------------------------------------------------------------------------
 function BlockVersion(_Height: UInt32): Byte;
 begin
-	if IsForked(_Height) then Result:=5
-	else if _Height>=VERSION_4_HEIGHT then Result:=4
+	if IsForked(_Height) then Result:=BLOCK_VERSION_FORK else Result:=OldBlockVersion(_Height);
+end;
+//----------------------------------------------------------------------------------------------------------------------
+function OldBlockVersion(_Height: UInt32): Byte;
+begin
+	if _Height>=VERSION_4_HEIGHT then Result:=4
 	else if _Height>=VERSION_3_HEIGHT then Result:=3
 	else if _Height>=VERSION_2_HEIGHT then Result:=2
 	else Result:=1;

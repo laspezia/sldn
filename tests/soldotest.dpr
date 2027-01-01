@@ -3135,6 +3135,8 @@ type
 		function Find(_House: TzHouse; _Parent: TzLabBlock; _Payments: Integer = 0): TzLabBlock;
 		function Grow(_From: TzLabBlock; _Count, _Step: Integer; _Payments: Integer = 0): TzLabBlock;
 		function IsAgreed(_Tip: TzLabBlock): Boolean;
+		// Познакомились ли эти двое, с точки зрения первого
+		function IsFriend(_House, _Other: TzHouse): Boolean;
 		// последнее, что писали дома: чтобы понять, на чём встали
 		procedure Tell(_Count: Integer = 26);
 	end;
@@ -3185,9 +3187,14 @@ end;
 function TTownTest.Find(_House: TzHouse; _Parent: TzLabBlock; _Payments: Integer): TzLabBlock;
 begin
 	Town.Live(2);                          // прошлый блок успел дойти до всех
-	Result:=Lab.Make(_Parent, 200, _Payments, nil, lfNone);
-	Check(_House.Chain.Take(Result.Block, Result.Txs) in [vdAdded, vdSwitched], 'its own block is good '+_House.Chain.Reason);
-	_House.Node.Sync.Publish(Result.Block, Result.Txs);
+	ForkHeight:=_House.Fork;
+	try
+		Result:=Lab.Make(_Parent, 200, _Payments, nil, lfNone);
+		Check(_House.Chain.Take(Result.Block, Result.Txs) in [vdAdded, vdSwitched], 'its own block is good '+_House.Chain.Reason);
+		_House.Node.Sync.Publish(Result.Block, Result.Txs);
+	finally
+		ForkHeight:=FORK_HEIGHT_MAIN;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 function TTownTest.Grow(_From: TzLabBlock; _Count, _Step: Integer; _Payments: Integer): TzLabBlock;
@@ -3207,6 +3214,14 @@ begin
 	Result:=True;
 end;
 //----------------------------------------------------------------------------------------------------------------------
+function TTownTest.IsFriend(_House, _Other: TzHouse): Boolean;
+var
+	n: TzNeighbour;
+begin
+	Result:=False;
+	for n in _House.Node.Neighbours do Result:=Result or n.IsIntroduced and not n.IsGone and (n.Id=_Other.Node.Id);
+end;
+//----------------------------------------------------------------------------------------------------------------------
 procedure TTownTest.Tell(_Count: Integer);
 var
 	house: TzHouse;
@@ -3221,6 +3236,83 @@ begin
 			if Length(lines)>_Count then Delete(lines, 0, Length(lines)-_Count);
 			for i:=0 to High(lines) do Writeln('      ', lines[i]);
 		end;
+end;
+//----------------------------------------------------------------------------------------------------------------------
+// Переход. Старая программа о нём не слышала и строит свою цепочку дальше, а стоит она часто на той же машине, что и новая. Её блоков не берём, но новой, с того же адреса, это мешать не должно
+procedure TestTownFork;
+const
+	FORK = 30;
+var
+	t: TTownTest;
+	old, fresh, far: TzHouse;
+	tip, theirs, ours: TzLabBlock;
+	i: Integer;
+	//------------------------------------------------------------------------------------------------------------------
+	function Build(const _Friends: TArray<TzHouse>; _Fork: UInt32): TzHouse;
+	begin
+		ForkHeight:=_Fork;
+		Result:=t.Build(_Friends);
+		ForkHeight:=FORK_HEIGHT_MAIN;
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+	function CountOf(_House: TzHouse; const _Text: string): Integer;
+	begin
+		Result:=Length(_House.Log.Split([_Text]))-1;
+	end;
+	//------------------------------------------------------------------------------------------------------------------
+begin
+	t:=TTownTest.Create('fork');
+	try
+		old:=Build(nil, FORK_HEIGHT_MAIN);
+		// та же машина, другой порт
+		t.Town.Place:=old.Address;
+		t.Town.Place.Port:=33721;
+		fresh:=Build(nil, FORK);
+		far:=Build([old, fresh], FORK);
+		tip:=t.Grow(t.Lab.Blocks[0], FORK-1, 200);
+		t.Give(old, tip);
+		Check(t.Town.Wait(60, function: Boolean begin Result:=t.IsAgreed(tip); end), 'before the fork they are all together');
+		Check(t.IsFriend(far, old) and t.IsFriend(far, fresh), 'the far one talks to both programs of one computer');
+
+		theirs:=t.Find(old, tip);
+		for i:=1 to 4 do theirs:=t.Find(old, theirs);
+		ours:=t.Find(fresh, tip);
+		Check(t.Town.Wait(10, function: Boolean begin Result:=far.Chain.Tail.Hash=ours.Hash; end), 'a new block comes by the new rules');
+		Check((old.Chain.Tail.Hash=theirs.Hash) and (fresh.Chain.Tail.Hash=ours.Hash), 'and the old program goes on by itself');
+		Check(not t.IsFriend(far, old) and not t.IsFriend(fresh, old), 'nobody talks to it');
+
+		// связь пропала и вернулась: новым знакомиться заново, и адрес у одного из них тот же, что у старой программы
+		t.Town.Split([0, 1, 2]);
+		t.Town.Live(5);
+		t.Town.Split([0, 0, 0]);
+		Check(t.Town.Wait(60, function: Boolean begin Result:=t.IsFriend(far, fresh); end), 'the new ones find each other again');
+		ours:=t.Find(far, ours);
+		Check(t.Town.Wait(10, function: Boolean begin Result:=fresh.Chain.Tail.Hash=ours.Hash; end), 'and blocks come');
+
+		// полчаса рядом: старая программа стучится, строит дальше, а её цепочку берутся догонять не чаще раза в десять минут
+		far.Log:='';
+		fresh.Log:='';
+		for i:=1 to 15 do
+			begin
+				theirs:=t.Find(old, theirs);
+				ours:=t.Find(fresh, ours);
+				t.Town.Live(120);
+			end;
+		Check((far.Chain.Tail.Hash=ours.Hash) and t.IsFriend(far, fresh), 'half an hour later the new ones are still together');
+		Check((CountOf(far, 'has blocks we do not know')<=4) and (CountOf(fresh, 'has blocks we do not know')<=4), Format('its chain is not asked for again and again: %d, %d',
+			[CountOf(far, 'has blocks we do not know'), CountOf(fresh, 'has blocks we do not know')]));
+		Check(CountOf(far, 'broken the rules')+CountOf(fresh, 'broken the rules')=0, 'and nobody is shut out by the address');
+		Check(CountOf(far, 'is an old program')<=1, 'the long explanation is not repeated');
+
+		// старую остановили и поставили на её место новую: номер у неё другой, и ждать ей нечего
+		t.Town.Burn(old);
+		t.Town.Place:=old.Address;
+		old:=Build([far], FORK);
+		Check(t.Town.Wait(60, function: Boolean begin Result:=old.Chain.Tail.Hash=ours.Hash; end), 'the old one is replaced with a new one, and it is taken in at once');
+	finally
+		if Failed>0 then t.Tell;
+		t.Free;
+	end;
 end;
 //----------------------------------------------------------------------------------------------------------------------
 // Дома знают по одному соседу, а перезнакомиться и сойтись на одной цепочке должны все
@@ -5218,10 +5310,11 @@ end;
 //----------------------------------------------------------------------------------------------------------------------
 procedure StartChains;
 const
-	OTHERS: array[0..12, 0..1] of string = (
+	OTHERS: array[0..13, 0..1] of string = (
 		('adopt', 'the blocks of sldd'),
 		('disk', 'a disk that fails'),
 		('town', 'a town of nodes'),
+		('fork', 'an old program next to a new one'),
 		('crash', 'a node killed at any moment'),
 		('storm 1', 'the first storm in the town'),
 		('storm 2', 'the second storm in the town'),
@@ -6271,6 +6364,12 @@ begin
 	then
 		begin
 			TestTownGrows;
+			Exit;
+		end;
+	if ParamStr(1)='fork'
+	then
+		begin
+			TestTownFork;
 			Exit;
 		end;
 	if ParamStr(1)='sockets'
